@@ -45,7 +45,9 @@ final class DictationController: ObservableObject {
     private let recorder = AudioRecorder()
     private lazy var overlay = OverlayPanel(controller: self)
     private var pipelineTask: Task<Void, Never>?
-    private var transcription: AppleSpeechTranscriber?
+    private var transcription: (any LiveTranscription)?
+    /// Said once after a dictation when Parakeet was chosen but Apple's engine had to stand in.
+    private var engineNotice: String?
     /// The app and text around the cursor, read in the background when the key goes down.
     private var focusCapture: Task<(context: DictationContext, field: FocusedField?), Never>?
     private var errorDismissTask: Task<Void, Never>?
@@ -171,6 +173,8 @@ final class DictationController: ObservableObject {
     }
 
     /// Downloads the on-device speech model in the background if this language doesn't have it yet.
+    /// Apple's model is kept ready even with Parakeet chosen, since it stands in while Parakeet
+    /// downloads and for languages Parakeet doesn't know.
     func prepareSpeechModel() {
         let language = settings.transcriptionOptions.language
         Task.detached {
@@ -178,6 +182,29 @@ final class DictationController: ObservableObject {
                 try? await AppleSpeechModel.install(language: language)
             }
         }
+        if settings.speechEngine == .parakeet { ParakeetModel.shared.warmUp() }
+    }
+
+    /// Parakeet when it's chosen, loaded and knows the language; Apple's engine otherwise.
+    private func makeTranscription(nearbyTerms: @escaping @Sendable () async -> [String]) -> any LiveTranscription {
+        engineNotice = nil
+        if settings.speechEngine == .parakeet {
+            let parakeet = ParakeetModel.shared
+            if !ParakeetModel.supports(language: settings.transcriptionOptions.language) {
+                engineNotice = "Parakeet doesn't know this language, so Apple's engine took this one."
+            } else if let manager = parakeet.loaded {
+                return ParakeetTranscriber(manager: manager)
+            } else {
+                switch parakeet.state {
+                case .downloading, .preparing:
+                    engineNotice = "Parakeet is still getting ready, so Apple's engine took this one."
+                default:
+                    engineNotice = "Parakeet isn't downloaded yet, so Apple's engine took this one. Get it in Settings › Dictation."
+                }
+                parakeet.warmUp()
+            }
+        }
+        return AppleSpeechTranscriber(options: settings.transcriptionOptions, nearbyTerms: nearbyTerms)
     }
 
     func restartHotkey() {
@@ -221,7 +248,7 @@ final class DictationController: ObservableObject {
         coolDownTask?.cancel()
         finishWatchingForCorrections()
         let capture = captureFocus()
-        let session = AppleSpeechTranscriber(options: settings.transcriptionOptions) {
+        let session = makeTranscription {
             await capture?.value.context.nearbyTerms ?? []
         }
         do {
@@ -321,7 +348,7 @@ final class DictationController: ObservableObject {
 
     /// Command mode: the speech is an instruction for the selected text, or for new text at the
     /// cursor when nothing is selected. The result replaces the selection.
-    private func runCommand(_ session: AppleSpeechTranscriber,
+    private func runCommand(_ session: any LiveTranscription,
                             capture: Task<(context: DictationContext, field: FocusedField?), Never>?,
                             releasedAt: Date) {
         guard let assistant = settings.makeAssistant() else {
@@ -363,7 +390,12 @@ final class DictationController: ObservableObject {
         if settings.keepHistory { HistoryStore.save(history) }
         reset()
         TextInserter.insert(result.text)
-        if let reason = result.fallbackReason { show(notice: reason) }
+        if let reason = result.fallbackReason {
+            show(notice: reason)
+        } else if let note = engineNotice {
+            show(notice: note)
+        }
+        engineNotice = nil
         if let field = target?.field, let location = target?.context.selectionLocation {
             watchForCorrections(PendingCorrection(field: field, location: location, inserted: result.text))
         } else if settings.learnFromCorrections {

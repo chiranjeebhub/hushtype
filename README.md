@@ -32,6 +32,11 @@ with no account (see [`sync-server/`](sync-server)). What each app keeps and sen
 - **Speech to text on this Mac** with Apple's `SpeechAnalyzer`. Audio is transcribed live while you hold the key,
   so the transcript is ready almost as soon as you let go. Free, private, and works offline once the
   voice model for your language has downloaded (setup does this for you).
+- **Optional Parakeet engine** (Settings › Dictation › Speech engine): NVIDIA's Parakeet TDT v3 running on the
+  Neural Engine through [FluidAudio](https://github.com/FluidInference/FluidAudio). More accurate than Apple's
+  engine, a one-time download of about 480 MB, and still fully on-device. It transcribes the whole recording when
+  you let go rather than while you talk. Covers English and 24 other European languages; Apple's engine stands in
+  for other languages and while Parakeet downloads.
 - **Cleanup** with Claude Haiku, streamed: removes fillers, fixes punctuation, applies self-corrections
   ("at 5, no, 6 pm" becomes "at 6 pm"). Short phrases with no fillers or corrections skip Claude entirely, the
   connection is opened while you're still talking, and if Claude hasn't started answering within 2 seconds the

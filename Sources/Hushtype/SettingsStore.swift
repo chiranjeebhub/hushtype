@@ -28,6 +28,8 @@ final class SettingsStore: ObservableObject {
     /// Polish on this Mac with Apple Intelligence, or with Claude. Kept per Mac, since whether
     /// Apple Intelligence can run depends on the Mac.
     @Published var cleanupEngine: CleanupEngine { didSet { defaults.set(cleanupEngine.rawValue, forKey: "cleanupEngine") } }
+    /// Which model turns speech into text. Kept per Mac, since Parakeet is a download on each one.
+    @Published var speechEngine: SpeechEngine { didSet { defaults.set(speechEngine.rawValue, forKey: "speechEngine") } }
     @Published var dictionaryText: String { didSet { defaults.set(dictionaryText, forKey: "dictionary") } }
     @Published var soundsEnabled: Bool { didSet { defaults.set(soundsEnabled, forKey: "soundsEnabled") } }
     /// Keep the mic open all the time so dictation starts instantly and catches the first word.
@@ -57,6 +59,7 @@ final class SettingsStore: ObservableObject {
         language = defaults.string(forKey: "language") ?? "en"
         cleanupEnabled = defaults.object(forKey: "cleanupEnabled") as? Bool ?? true
         cleanupEngine = CleanupEngine(rawValue: defaults.string(forKey: "cleanupEngine") ?? "") ?? .claude
+        speechEngine = SpeechEngine(rawValue: defaults.string(forKey: "speechEngine") ?? "") ?? .apple
         dictionaryText = defaults.string(forKey: "dictionary") ?? ""
         soundsEnabled = defaults.object(forKey: "soundsEnabled") as? Bool ?? true
         alwaysReadyMic = defaults.bool(forKey: "alwaysReadyMic")

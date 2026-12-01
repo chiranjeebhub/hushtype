@@ -13,6 +13,9 @@ let package = Package(
     dependencies: [
         // Auto-updates for builds distributed outside the App Store.
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.0"),
+        // Parakeet speech-to-text on the Neural Engine, the optional second speech engine. Only
+        // speech recognition is used, so text-to-speech, diarization and the NeMo normalizer are left out.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.17.7", traits: []),
     ],
     targets: [
         // Pure pipeline logic: on-device speech-to-text and Claude cleanup. No AppKit.
@@ -20,7 +23,11 @@ let package = Package(
         // The menu bar app: hotkey, recording, overlay, text insertion, settings.
         .executableTarget(
             name: "Hushtype",
-            dependencies: ["HushtypeCore", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: [
+                "HushtypeCore",
+                .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
             // The app bundle carries Sparkle.framework in Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
