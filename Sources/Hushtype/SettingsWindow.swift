@@ -62,7 +62,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var keywords: [String] {
         switch self {
         case .home: return ["status", "ready", "overview", "recent"]
-        case .dictation: return ["key", "hotkey", "fn", "option", "hands-free", "language", "sound", "microphone", "mic", "shortcut", "command"]
+        case .dictation: return ["key", "hotkey", "fn", "option", "hands-free", "language", "speech engine", "parakeet", "transcription", "accuracy", "sound", "microphone", "mic", "shortcut", "command"]
         case .claude: return ["claude", "polish", "api key", "anthropic", "on-device", "apple intelligence", "offline", "context", "app", "privacy", "speed", "latency"]
         case .dictionary: return ["words", "vocabulary", "names", "spelling", "learn", "corrections"]
         case .snippets: return ["shortcut", "expand", "text", "phrase"]
@@ -630,6 +630,9 @@ private struct DictationPane: View {
             SectionLabel("Shortcuts")
             ShortcutsCard(key: settings.triggerKey, handsFree: settings.handsFree)
 
+            SectionLabel("Speech engine")
+            SpeechEngineSection(settings: settings)
+
             SectionLabel("Listening")
             SettingsCard {
                 ToggleRow(title: "Hands-free dictation",
@@ -657,6 +660,7 @@ private struct DictationPane: View {
         .onChange(of: settings.triggerKey) { controller.restartHotkey() }
         .onChange(of: settings.handsFree) { controller.applyHandsFreeSetting() }
         .onChange(of: settings.language) { controller.prepareSpeechModel() }
+        .onChange(of: settings.speechEngine) { controller.prepareSpeechModel() }
         .onChange(of: settings.alwaysReadyMic) { controller.applyMicMode() }
     }
 }
