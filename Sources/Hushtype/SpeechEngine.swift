@@ -113,6 +113,8 @@ final class ParakeetModel: ObservableObject {
         guard loadTask == nil, !isDownloading else { return }
         if Self.isOnDisk {
             installedBytes = Self.size(of: Self.directory)
+            // A failed load keeps its message and Try Again until the user retries.
+            if case .failed = state { return }
             if manager == nil, state != .preparing { state = .ready }
         } else {
             installedBytes = 0
