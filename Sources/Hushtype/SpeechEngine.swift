@@ -70,8 +70,9 @@ final class ParakeetModel: ObservableObject {
         "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt",
         "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
     ]
-    /// Shown before the download starts. The real size is shown once it's on disk.
-    nonisolated static let approximateDownloadBytes: Int64 = 480_000_000
+    /// The v3 int8 download (FluidAudio 0.18), shown before and during the download. The real
+    /// size is shown once it's on disk.
+    nonisolated static let approximateDownloadBytes: Int64 = 483_000_000
 
     @Published private(set) var state: State = .notInstalled
     /// Bytes on disk once installed.
@@ -131,22 +132,19 @@ final class ParakeetModel: ObservableObject {
         if let manager { return manager }
         if let loadTask { return try await loadTask.value }
 
-        let needsDownload = !Self.isOnDisk
-        state = needsDownload ? .downloading(0) : .preparing
-        let progressWatch = needsDownload ? watchDownloadProgress() : nil
-        let task = Task<AsrManager, Error> { [log] in
+        state = Self.isOnDisk ? .preparing : .downloading(0)
+        let task = Task<AsrManager, Error> { [log, weak self] in
             let started = Date()
-            let models = try await AsrModels.downloadAndLoad(version: Self.version)
+            let models = try await AsrModels.downloadAndLoad(version: Self.version) { progress in
+                Task { @MainActor in self?.apply(progress) }
+            }
             let asr = AsrManager(config: .default)
             try await asr.loadModels(models)
             log.info("Parakeet ready in \(Date().timeIntervalSince(started), format: .fixed(precision: 1))s")
             return asr
         }
         loadTask = task
-        defer {
-            loadTask = nil
-            progressWatch?.cancel()
-        }
+        defer { loadTask = nil }
         do {
             let asr = try await task.value
             manager = asr
@@ -185,25 +183,21 @@ final class ParakeetModel: ObservableObject {
         state = .notInstalled
     }
 
-    /// FluidAudio doesn't report download progress, so it's read from the bytes landing on disk.
-    private func watchDownloadProgress() -> Task<Void, Never> {
-        Task { [weak self] in
-            let parent = Self.directory.deletingLastPathComponent()
-            let baseline = Self.size(of: parent)
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(400))
-                guard let self, case .downloading = self.state else { return }
-                let bytes = await Task.detached(priority: .utility) { Self.size(of: parent) }.value - baseline
-                let fraction = min(0.99, max(0, Double(bytes) / Double(Self.approximateDownloadBytes)))
-                // Compiling starts once everything is down; the bytes stop growing near the end.
-                self.state = .downloading(max(fraction, self.downloadFraction))
-            }
+    /// FluidAudio reports the download as the first half of its progress (bytes across every
+    /// file), then compiles each model for the Neural Engine, starting over for each one. The bar
+    /// shows only the download; compiling shows as "Getting ready".
+    private func apply(_ progress: DownloadProgress) {
+        guard loadTask != nil else { return }
+        switch progress.phase {
+        case .downloading(_, let totalFiles) where totalFiles > 0:
+            guard case .downloading(let shown) = state else { return }
+            let fraction = min(0.99, max(0, progress.fractionCompleted / 0.5))
+            if fraction > shown { state = .downloading(fraction) }
+        case .compiling:
+            if case .downloading = state { state = .preparing }
+        default:
+            break
         }
-    }
-
-    private var downloadFraction: Double {
-        if case .downloading(let value) = state { return value }
-        return 0
     }
 
     nonisolated static func size(of url: URL) -> Int64 {

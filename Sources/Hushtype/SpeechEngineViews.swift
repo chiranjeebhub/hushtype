@@ -142,7 +142,6 @@ struct SpeechEngineSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
-                StatusPill(text: "Ready")
                 Button("Remove…") { confirmRemove = true }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
