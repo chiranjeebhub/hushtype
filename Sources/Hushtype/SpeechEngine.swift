@@ -271,7 +271,8 @@ final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
         if samples.count < Int(sampleRate) {
             samples.append(contentsOf: repeatElement(0, count: Int(sampleRate) - samples.count))
         }
-        let result = try await manager.transcribe(samples, source: .microphone)
+        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        let result = try await manager.transcribe(samples, decoderState: &decoderState)
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
