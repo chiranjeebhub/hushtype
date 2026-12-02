@@ -1,38 +1,48 @@
 import SwiftUI
 
-/// Two tiles to pick the speech engine, and below them Parakeet's download and status.
+/// Parakeet's card: its download, its state and what it's doing for you, with Apple's engine
+/// offered underneath as the alternative rather than as an equal choice.
 struct SpeechEngineSection: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject private var parakeet = ParakeetModel.shared
     @State private var confirmRemove = false
+
+    private var usingParakeet: Bool { settings.speechEngine == .parakeet }
 
     private var languageSupported: Bool {
         ParakeetModel.supports(language: settings.transcriptionOptions.language)
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                ForEach(SpeechEngine.allCases) { tile($0) }
+        VStack(spacing: 0) {
+            header
+                .padding(16)
+            Divider().opacity(0.6).padding(.horizontal, 16)
+            parakeetStatus
+                .padding(16)
+                .opacity(usingParakeet ? 1 : 0.6)
+            if usingParakeet && !languageSupported {
+                Divider().opacity(0.6).padding(.horizontal, 16)
+                Callout(symbol: "info.circle", tint: .secondary, title: "Apple's engine takes this language",
+                        message: "Parakeet knows English and 24 other European languages. Dictation in \(languageName) goes to Apple's engine by itself.") {}
+                    .padding(16)
+                    .transition(.opacity)
             }
-            if settings.speechEngine == .parakeet {
-                VStack(spacing: 0) {
-                    parakeetStatus
-                        .padding(16)
-                    if !languageSupported {
-                        Divider().opacity(0.6).padding(.horizontal, 16)
-                        Callout(symbol: "info.circle", tint: .secondary, title: "Parakeet doesn't cover this language",
-                                message: "It knows English and 24 other European languages. Apple's engine handles the rest, so dictation keeps working.") {}
-                            .padding(16)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardSurface()
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+            Divider().opacity(0.6).padding(.horizontal, 16)
+            ToggleRow(title: "Use Apple's engine instead",
+                      subtitle: "Built into macOS, nothing to download. Hushtype already uses it for Hindi, Japanese and Chinese, and while Parakeet downloads.",
+                      symbol: "macwindow",
+                      isOn: Binding(get: { !usingParakeet }, set: { useApple in
+                          settings.speechEngine = useApple ? .apple : .parakeet
+                          if !useApple, !parakeet.isInstalled { parakeet.install() }
+                      }))
+                .padding(.vertical, 4)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
         .animation(.easeInOut(duration: 0.2), value: settings.speechEngine)
         .animation(.easeInOut(duration: 0.2), value: parakeet.state)
+        .animation(.easeInOut(duration: 0.2), value: parakeet.isLoaded)
         .onAppear { parakeet.refresh() }
         .confirmationDialog("Remove Parakeet from this Mac?", isPresented: $confirmRemove) {
             Button("Remove", role: .destructive) {
@@ -40,58 +50,43 @@ struct SpeechEngineSection: View {
                 parakeet.remove()
             }
         } message: {
-            Text("Dictation switches back to Apple's engine. You can download Parakeet again any time.")
+            Text("Dictation switches to Apple's engine. You can download Parakeet again any time.")
         }
     }
 
-    // MARK: Tiles
+    // MARK: Header
 
-    private func tile(_ engine: SpeechEngine) -> some View {
-        let selected = settings.speechEngine == engine
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return Button {
-            withAnimation(.easeInOut(duration: 0.2)) { settings.speechEngine = engine }
-            if engine == .parakeet, !parakeet.isInstalled { parakeet.install() }
-        } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Glyph(symbol: engine.symbol)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.title).font(.callout.weight(.semibold))
-                        Text(engine.tagline)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
+    private var header: some View {
+        HStack(spacing: 12) {
+            Glyph(symbol: "wand.and.stars", brand: true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Parakeet").fontWeight(.semibold)
+                    Text("Recommended")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.hushViolet)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.hushViolet.opacity(0.12)))
                 }
-                status(engine)
+                Text("NVIDIA's speech model on this Mac's Neural Engine. Shows your words as you talk, and your voice never leaves the Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(shape.fill(selected ? Color.hushViolet.opacity(0.08) : Color.primary.opacity(0.035)))
-            .overlay(shape.strokeBorder(selected ? Color.hushViolet.opacity(0.7) : Color.primary.opacity(0.08),
-                                        lineWidth: selected ? 1 : 0.5))
-            .contentShape(shape)
+            Spacer(minLength: 12)
+            badge
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func status(_ engine: SpeechEngine) -> some View {
+    private var badge: some View {
         let (text, color): (String, Color) = {
-            switch engine {
-            case .apple:
-                return ("Live while you talk", .hushMint)
-            case .parakeet:
-                switch parakeet.state {
-                case .notInstalled: return ("\(Self.megabytes(ParakeetModel.approximateDownloadBytes)) download", .secondary)
-                case .downloading(let value): return ("Downloading \(Int(value * 100))%", .hushViolet)
-                case .preparing: return ("Getting ready", .hushViolet)
-                case .ready: return ("Ready", .hushMint)
-                case .failed: return ("Didn't finish", .orange)
-                }
+            if !usingParakeet { return ("Not in use", .secondary) }
+            switch parakeet.state {
+            case .notInstalled: return ("Not downloaded", .secondary)
+            case .downloading(let value): return ("\(Int(value * 100))%", .hushViolet)
+            case .preparing: return ("Getting ready", .hushViolet)
+            case .ready: return ("In use", .hushMint)
+            case .failed: return ("Needs attention", .orange)
             }
         }()
         return HStack(spacing: 6) {
@@ -102,10 +97,10 @@ struct SpeechEngineSection: View {
                 .foregroundStyle(color == .secondary ? Color.secondary : color)
                 .contentTransition(.numericText())
         }
-        .padding(.leading, 2)
+        .fixedSize()
     }
 
-    // MARK: Parakeet card
+    // MARK: Status
 
     @ViewBuilder
     private var parakeetStatus: some View {
@@ -115,14 +110,17 @@ struct SpeechEngineSection: View {
                 Glyph(symbol: "arrow.down.circle")
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Download Parakeet").fontWeight(.medium)
-                    Text("About \(Self.megabytes(ParakeetModel.approximateDownloadBytes)), once. It runs on this Mac's Neural Engine, so audio never leaves it.")
+                    Text("About \(Self.megabytes(ParakeetModel.approximateDownloadBytes)), once. Apple's engine covers you until it's done.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
-                Button("Download") { parakeet.install() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.hushViolet)
+                Button("Download") {
+                    settings.speechEngine = .parakeet
+                    parakeet.install()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.hushViolet)
             }
         case .downloading(let value):
             progressRow(title: "Downloading Parakeet",
@@ -133,25 +131,49 @@ struct SpeechEngineSection: View {
                         detail: "Tuning it for this Mac's Neural Engine. The first time takes up to a minute.",
                         value: nil)
         case .ready:
-            HStack(spacing: 12) {
-                Glyph(symbol: "lock")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Parakeet is on this Mac").fontWeight(.medium)
-                    Text("It listens to the whole sentence and writes it out the moment you let go. \(Self.megabytes(parakeet.installedBytes)) on disk.")
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    fact("character.book.closed", "Dictionary",
+                         settings.vocabulary.isEmpty ? "Add words to check"
+                             : parakeet.dictionaryReady ? "Checks \(settings.vocabulary.count) words" : "Loads with Parakeet")
+                    fact("mic", "Memory", parakeet.isLoaded ? "Loaded, frees itself when idle" : "Loads when you talk")
+                    fact("arrow.down.circle", "On this Mac", Self.megabytes(parakeet.installedBytes))
+                }
+                HStack {
+                    Text("Unused for 10 minutes, Parakeet lets go of its memory and loads again while you start talking.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button("Remove…") { confirmRemove = true }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
                 }
-                Spacer(minLength: 12)
-                Button("Remove…") { confirmRemove = true }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
             }
         case .failed(let message):
             Callout(symbol: "warn", tint: .orange, title: "Parakeet isn't ready", message: message) {
                 Button("Try Again") { parakeet.install() }
             }
         }
+    }
+
+    private func fact(_ symbol: String, _ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Icon(symbol, size: 15).foregroundStyle(Color.hushViolet)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.caption.weight(.medium))
+                Text(value)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.numericText())
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
     }
 
     private func progressRow(title: String, detail: String, value: Double?) -> some View {
@@ -184,6 +206,11 @@ struct SpeechEngineSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var languageName: String {
+        let code = settings.transcriptionOptions.language ?? Locale.current.language.languageCode?.identifier ?? "en"
+        return Locale.current.localizedString(forLanguageCode: code)?.capitalized ?? code
     }
 
     static func megabytes(_ bytes: Int64) -> String {

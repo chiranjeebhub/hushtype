@@ -25,6 +25,8 @@ final class CloudSync {
         static let soundsEnabled = "soundsEnabled"
         static let handsFree = "handsFree"
         static let learnFromCorrections = "learnFromCorrections"
+        static let polishLevel = "polishLevel"
+        static let appStyles = "appStyles"
     }
 
     init(settings: SettingsStore, controller: DictationController) {
@@ -66,6 +68,8 @@ final class CloudSync {
         watch(settings.$soundsEnabled) { [weak self] in self?.push($0, Key.soundsEnabled) }
         watch(settings.$handsFree) { [weak self] in self?.push($0, Key.handsFree) }
         watch(settings.$learnFromCorrections) { [weak self] in self?.push($0, Key.learnFromCorrections) }
+        watch(settings.$polishLevel) { [weak self] in self?.push($0.rawValue, Key.polishLevel) }
+        watch(settings.$appStyles) { [weak self] in self?.push($0) }
     }
 
     /// Calls `send` for every later change to a setting (not its current value).
@@ -90,10 +94,15 @@ final class CloudSync {
         push(settings.soundsEnabled, Key.soundsEnabled)
         push(settings.handsFree, Key.handsFree)
         push(settings.learnFromCorrections, Key.learnFromCorrections)
+        push(settings.polishLevel.rawValue, Key.polishLevel)
+        push(settings.appStyles)
     }
 
     private func push(_ value: Bool, _ key: String) { store.set(value, forKey: key) }
     private func push(_ value: String, _ key: String) { store.set(value, forKey: key) }
+    private func push(_ styles: [AppStyle]) {
+        if let data = try? JSONEncoder().encode(styles) { store.set(data, forKey: Key.appStyles) }
+    }
 
     // MARK: Receiving
 
@@ -120,6 +129,14 @@ final class CloudSync {
         }
         if let value = bool(Key.learnFromCorrections), value != settings.learnFromCorrections {
             settings.learnFromCorrections = value
+        }
+        if let value = store.string(forKey: Key.polishLevel).flatMap(PolishLevel.init(rawValue:)),
+           value != settings.polishLevel {
+            settings.polishLevel = value
+        }
+        if let data = store.data(forKey: Key.appStyles),
+           let value = try? JSONDecoder().decode([AppStyle].self, from: data), value != settings.appStyles {
+            settings.appStyles = value
         }
     }
 

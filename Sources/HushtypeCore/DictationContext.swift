@@ -1,7 +1,7 @@
 import Foundation
 
 /// How the polished text should sound, picked from the app you're dictating into.
-public enum WritingStyle: String, Sendable, Equatable {
+public enum WritingStyle: String, CaseIterable, Codable, Identifiable, Sendable, Equatable {
     /// Chat apps: relaxed punctuation, contractions, no sign-offs.
     case casual
     /// Email and documents: full sentences and proper punctuation.
@@ -10,6 +10,17 @@ public enum WritingStyle: String, Sendable, Equatable {
     case technical
     /// Anything else.
     case neutral
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .casual: return "Casual"
+        case .formal: return "Formal"
+        case .technical: return "Technical"
+        case .neutral: return "Standard"
+        }
+    }
 
     /// Picks a style from the app's bundle identifier.
     public static func forApp(bundleID: String?) -> WritingStyle {
@@ -58,6 +69,8 @@ public struct DictationContext: Sendable, Equatable {
     public var selectedText: String
     /// Where the cursor or selection starts in the field, in UTF-16 units, when the app reports it.
     public var selectionLocation: Int?
+    /// A style the user picked for this app, which wins over the one Hushtype would pick.
+    public var styleOverride: WritingStyle?
 
     /// How many characters of surrounding text to keep on each side.
     public static let beforeLimit = 600
@@ -73,7 +86,7 @@ public struct DictationContext: Sendable, Equatable {
         self.selectionLocation = selectionLocation
     }
 
-    public var style: WritingStyle { WritingStyle.forApp(bundleID: bundleID) }
+    public var style: WritingStyle { styleOverride ?? WritingStyle.forApp(bundleID: bundleID) }
 
     public var hasSelection: Bool { !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 

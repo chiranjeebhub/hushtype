@@ -596,13 +596,34 @@ private struct DictationPane: View {
         let name: String
     }
 
-    private let languages = [
-        Language(id: "en", name: "English"), Language(id: "auto", name: "System language"),
-        Language(id: "es", name: "Spanish"), Language(id: "fr", name: "French"),
-        Language(id: "de", name: "German"), Language(id: "hi", name: "Hindi"),
-        Language(id: "pt", name: "Portuguese"), Language(id: "ja", name: "Japanese"),
-        Language(id: "zh", name: "Chinese"),
-    ]
+    /// With Parakeet, one automatic choice covers its 25 languages; only the languages it doesn't
+    /// know are worth picking. Apple's engine needs to be told the language.
+    private var languages: [Language] {
+        let others = [Language(id: "hi", name: "Hindi"), Language(id: "ja", name: "Japanese"),
+                      Language(id: "zh", name: "Chinese")]
+        if settings.speechEngine == .parakeet {
+            var list = [Language(id: "auto", name: "Automatic")] + others
+            // Keep a language picked earlier selectable until it's changed.
+            if !list.contains(where: { $0.id == settings.language }) {
+                list.append(Language(id: settings.language, name: Self.name(of: settings.language)))
+            }
+            return list
+        }
+        return [Language(id: "auto", name: "System language"), Language(id: "en", name: "English"),
+                Language(id: "es", name: "Spanish"), Language(id: "fr", name: "French"),
+                Language(id: "de", name: "German"), Language(id: "pt", name: "Portuguese")] + others
+    }
+
+    private static func name(of code: String) -> String {
+        Locale.current.localizedString(forLanguageCode: code)?.capitalized ?? code
+    }
+
+    private var languageSubtitle: String {
+        guard settings.speechEngine == .parakeet else { return "The language you speak." }
+        return settings.language == "auto"
+            ? "Parakeet picks out English and 24 other European languages by itself, even mid-conversation."
+            : "Goes to Apple's engine, since Parakeet doesn't know it."
+    }
 
     var body: some View {
         SettingsPage(pane: .dictation) {
@@ -638,7 +659,7 @@ private struct DictationPane: View {
                 ToggleRow(title: "Hands-free dictation",
                           subtitle: "Double-tap the key to keep listening without holding it. Esc cancels.",
                           symbol: "hand.raised", isOn: $settings.handsFree)
-                SettingsRow(title: "Language", symbol: "globe") {
+                SettingsRow(title: "Language", subtitle: languageSubtitle, symbol: "globe") {
                     Picker("Language", selection: $settings.language) {
                         ForEach(languages) { Text($0.name).tag($0.id) }
                     }
@@ -797,6 +818,10 @@ private struct ClaudePane: View {
                               : "Gives the on-device model the app's name and the text around your cursor, so it matches the tone and spells names already on screen. It never leaves your Mac, and password fields are never read.",
                           isOn: $settings.useContext)
             }
+            if settings.cleanupEnabled {
+                SectionLabel("App styles")
+                AppStylesCard(settings: settings)
+            }
             HStack(spacing: 10) {
                 trust("lock", "Voice stays here", "Speech is transcribed on this Mac. Audio is never uploaded.")
                 if settings.cleanupEngine == .claude {
@@ -827,42 +852,117 @@ private struct ClaudePane: View {
     }
 }
 
-/// The polish switch, with a before/after that shows what it does.
+/// How much polishing changes, from off to high, with a before/after that shows what each does.
 private struct PolishHero: View {
     @ObservedObject var settings: SettingsStore
+    @Namespace private var selection
 
-    private let said = "um so let's meet at 5, no wait, 6 pm tomorrow"
-    private let typed = "Let's meet at 6 pm tomorrow."
+    /// The four steps, with "Off" being polishing switched off.
+    private enum Choice: String, CaseIterable, Identifiable {
+        case off, light, medium, high
+        var id: String { rawValue }
+        var title: String { self == .off ? "Off" : level!.title }
+        var level: PolishLevel? { PolishLevel(rawValue: rawValue) }
+    }
+
+    private let said = "um so let's meet at 5, no wait, 6 pm tomorrow and uh bring the the slides"
+
+    private var choice: Choice {
+        settings.cleanupEnabled ? Choice(rawValue: settings.polishLevel.rawValue) ?? .medium : .off
+    }
+
+    private func pick(_ choice: Choice) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            if let level = choice.level {
+                settings.polishLevel = level
+                settings.cleanupEnabled = true
+            } else {
+                settings.cleanupEnabled = false
+            }
+        }
+    }
+
+    private var typed: String {
+        switch choice {
+        case .off: return said
+        case .light: return "So let's meet at 6 pm tomorrow and bring the slides."
+        case .medium: return "Let's meet at 6 pm tomorrow and bring the slides."
+        case .high: return "Let's meet tomorrow at 6 pm. Bring the slides."
+        }
+    }
+
+    private var detail: String {
+        switch choice {
+        case .off: return "Text is typed exactly as heard."
+        case .light: return "Takes out fillers and slips. Your words and grammar stay as spoken."
+        case .medium: return "Also fixes grammar and misheard words. Short, clean sentences skip it for speed."
+        case .high: return "Also smooths sentences and tidies lists, still in your words. Every dictation is polished."
+        }
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let on = settings.cleanupEnabled
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Glyph(symbol: "sparkles", brand: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(settings.cleanupEngine == .claude ? "Polish with Claude" : "Polish on this Mac").fontWeight(.semibold)
-                    Text("Removes filler words, fixes punctuation, applies your corrections.")
+                    Text(detail)
                         .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.opacity)
                 }
                 Spacer(minLength: 12)
-                Toggle("Polish", isOn: $settings.cleanupEnabled.animation(.easeInOut(duration: 0.2)))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
+                levelPicker
             }
             HStack(alignment: .center, spacing: 10) {
                 example("You say", said, lit: false)
                 Image(systemName: "arrow.right").foregroundStyle(Color.hushViolet)
-                example("Hushtype types", settings.cleanupEnabled ? typed : said, lit: settings.cleanupEnabled)
+                example("Hushtype types", typed, lit: on)
+                    .contentTransition(.opacity)
             }
         }
         .padding(16)
         .background(shape.fill(Color.primary.opacity(0.04)))
         .overlay(shape.strokeBorder(
-            settings.cleanupEnabled
+            on
                 ? AnyShapeStyle(LinearGradient(colors: [.hushViolet.opacity(0.8), .hushMint.opacity(0.5), .primary.opacity(0.08)],
                                                startPoint: .topLeading, endPoint: .bottomTrailing))
                 : AnyShapeStyle(Color.primary.opacity(0.08)),
-            lineWidth: settings.cleanupEnabled ? 1 : 0.5))
+            lineWidth: on ? 1 : 0.5))
+    }
+
+    /// A segmented control whose selection slides between the steps.
+    private var levelPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(Choice.allCases) { item in
+                let selected = item == choice
+                Button { pick(item) } label: {
+                    Text(item.title)
+                        .font(.caption.weight(selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Color.white : Color.secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(item == .off ? AnyShapeStyle(Color.secondary.opacity(0.55)) : AnyShapeStyle(LinearGradient.hushBrand))
+                                    .matchedGeometryEffect(id: "level", in: selection)
+                                    .shadow(color: item == .off ? .clear : Color.hushViolet.opacity(0.35), radius: 4, y: 1.5)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Polish level")
     }
 
     private func example(_ label: String, _ text: String, lit: Bool) -> some View {
