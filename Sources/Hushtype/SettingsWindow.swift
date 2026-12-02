@@ -6,7 +6,7 @@ import SwiftUI
 
 /// The Settings window's sections, in sidebar order.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case home, dictation, claude, dictionary, snippets, history, permissions, general
+    case home, dictation, claude, dictionary, snippets, history, general
 
     var id: String { rawValue }
 
@@ -18,7 +18,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .dictionary: return "Dictionary"
         case .snippets: return "Snippets"
         case .history: return "History"
-        case .permissions: return "Permissions"
         case .general: return "General"
         }
     }
@@ -31,7 +30,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .dictionary: return "Names and terms Hushtype should always spell your way."
         case .snippets: return "Say a phrase, and Hushtype types your saved text exactly as written."
         case .history: return "Your recent dictations, saved only on this Mac."
-        case .permissions: return "Hushtype needs these to hear you and type for you."
         case .general: return "Startup, syncing with your devices, and updates."
         }
     }
@@ -44,7 +42,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .dictionary: return "character.book.closed"
         case .snippets: return "text.badge.plus"
         case .history: return "clock.arrow.circlepath"
-        case .permissions: return "lock.shield"
         case .general: return "gearshape"
         }
     }
@@ -54,20 +51,19 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .home, .dictation, .claude: return nil
         case .dictionary, .snippets, .history: return "Library"
-        case .permissions, .general: return "App"
+        case .general: return "App"
         }
     }
 
     /// Words the sidebar search matches besides the title.
     var keywords: [String] {
         switch self {
-        case .home: return ["status", "ready", "overview", "recent"]
+        case .home: return ["status", "ready", "overview", "recent", "permissions", "accessibility", "microphone", "speed", "latency"]
         case .dictation: return ["key", "hotkey", "fn", "option", "hands-free", "language", "speech engine", "parakeet", "transcription", "accuracy", "sound", "microphone", "mic", "shortcut", "command"]
-        case .claude: return ["claude", "polish", "api key", "anthropic", "on-device", "apple intelligence", "offline", "context", "app", "privacy", "speed", "latency"]
+        case .claude: return ["claude", "polish", "level", "api key", "anthropic", "on-device", "apple intelligence", "offline", "context", "app", "style", "privacy"]
         case .dictionary: return ["words", "vocabulary", "names", "spelling", "learn", "corrections"]
         case .snippets: return ["shortcut", "expand", "text", "phrase"]
         case .history: return ["recent", "copy", "paste last", "search"]
-        case .permissions: return ["accessibility", "input monitoring", "microphone", "privacy"]
         case .general: return ["login", "startup", "setup", "updates", "version", "sync", "iphone", "android", "devices", "pair", "qr"]
         }
     }
@@ -81,7 +77,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     /// Finds a pane by the names menus and `-HushtypeOpenSettings` use ("Claude", "History").
     static func named(_ name: String) -> SettingsPane? {
-        allCases.first {
+        // Permissions live on Home now.
+        if name.caseInsensitiveCompare("permissions") == .orderedSame { return .home }
+        return allCases.first {
             $0.rawValue.caseInsensitiveCompare(name) == .orderedSame
                 || $0.title.caseInsensitiveCompare(name) == .orderedSame
                 || $0.title.split(separator: " ").first?.caseInsensitiveCompare(name) == .orderedSame
@@ -276,7 +274,6 @@ private struct SettingsRoot: View {
         case .dictionary: DictionaryPane(settings: settings)
         case .snippets: SnippetsPane(settings: settings)
         case .history: HistoryPane(settings: settings, controller: controller)
-        case .permissions: PermissionsPane(controller: controller, permissions: permissions)
         case .general: GeneralPane(settings: settings, updater: updater, deviceSync: deviceSync, runSetup: runSetup)
         }
     }
@@ -329,7 +326,7 @@ private struct SettingsSidebar: View {
             }
             Spacer(minLength: 0)
             StatusCard(settings: settings, controller: controller, allGranted: allGranted) {
-                selection = .permissions
+                selection = .home
             }
         }
         .padding(.horizontal, 12)
@@ -396,11 +393,11 @@ private struct SettingsSidebar: View {
         case .dictionary: count(settings.vocabulary.count)
         case .snippets: count(settings.snippets.count)
         case .history: count(controller.history.count)
-        case .permissions:
+        case .home where !allGranted:
             Circle()
-                .fill(allGranted ? Color.green : Color.orange)
+                .fill(Color.orange)
                 .frame(width: 6, height: 6)
-                .shadow(color: (allGranted ? Color.green : Color.orange).opacity(0.6), radius: 4)
+                .shadow(color: Color.orange.opacity(0.6), radius: 4)
         default: EmptyView()
         }
     }
@@ -477,16 +474,21 @@ private struct HomePane: View {
     var body: some View {
         SettingsPage(pane: .home, showsHeader: false) {
             hero
+            if !ready {
+                SectionLabel("Permissions")
+                PermissionsCard(controller: controller, permissions: permissions)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
             HStack(spacing: 10) {
                 stat("\(today.count)", unit: nil, "Dictations today")
-                if let stats = controller.latency {
-                    stat(String(format: "%.1f", stats.median), unit: "s", "Typical wait for text")
-                } else {
-                    stat("–", unit: nil, "Typical wait for text")
-                }
                 stat("\(wordsToday.formatted())", unit: nil, "Words today")
             }
             .padding(.top, 12)
+
+            SectionLabel(title: "Speed") {
+                if let stats = controller.latency { Text("Last \(stats.count)") }
+            }
+            SpeedCard(controller: controller)
 
             SectionLabel("Recent")
             if controller.history.isEmpty {
@@ -532,9 +534,7 @@ private struct HomePane: View {
                     if ready {
                         pill { Circle().fill(Color.green).frame(width: 6, height: 6) } label: { Text("Ready") }
                     } else {
-                        Button("Open Permissions") { open(.permissions) }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                        pill { Circle().fill(Color.orange).frame(width: 6, height: 6) } label: { Text("Needs permission") }
                     }
                     if let microphone = AVCaptureDevice.default(for: .audio)?.localizedName {
                         pill { Icon("mic", size: 12) } label: { Text(microphone) }
@@ -823,33 +823,14 @@ private struct ClaudePane: View {
                 SectionLabel("App styles")
                 AppStylesCard(settings: settings)
             }
-            HStack(spacing: 10) {
-                trust("lock", "Voice stays here", "Speech is transcribed on this Mac. Audio is never uploaded.")
-                if settings.cleanupEngine == .claude {
-                    trust("icloud", "Only text is sent", "Straight to Anthropic, with your own key.")
-                } else {
-                    trust("lock.shield", "Text stays here too", "Apple Intelligence polishes it on this Mac, even offline.")
-                }
-                trust("lock.shield", "Passwords skipped", "Secure fields are never read for context.")
-            }
-            .padding(.top, 10)
-
-            SectionLabel(title: "Speed") {
-                if let stats = controller.latency { Text("Last \(stats.count)") }
-            }
-            SpeedCard(controller: controller)
+            Text(settings.cleanupEngine == .claude
+                 ? "Your voice never leaves this Mac. Only the text goes to Anthropic, with your own key, and password fields are never read."
+                 : "Your voice and text never leave this Mac, and password fields are never read.")
+                .font(.caption).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+                .padding(.horizontal, 2)
         }
-    }
-
-    private func trust(_ symbol: String, _ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Icon(symbol, size: 17).foregroundStyle(Color.hushViolet)
-            Text(title).font(.callout.weight(.medium))
-            Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .cardSurface()
     }
 }
 
@@ -1411,14 +1392,14 @@ private struct HistoryRow: View {
 
 // MARK: - Permissions
 
-private struct PermissionsPane: View {
+private struct PermissionsCard: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var permissions: PermissionMonitor
 
     private var missing: Int { Permission.allCases.filter { !permissions.isGranted($0) }.count }
 
     var body: some View {
-        SettingsPage(pane: .permissions) {
+        VStack(alignment: .leading, spacing: 0) {
             SettingsCard {
                 ForEach(Permission.allCases) { permission in
                     SettingsRow(title: permission.title, subtitle: permission.purpose, symbol: permission.symbol) {
