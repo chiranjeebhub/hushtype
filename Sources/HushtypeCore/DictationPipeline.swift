@@ -60,13 +60,19 @@ public struct DictationPipeline: Sendable {
     let vocabulary: [String]
     let context: DictationContext?
     let snippets: [Snippet]
+    let level: PolishLevel
+    /// At medium, phrases up to this many words with nothing to fix skip polishing.
+    let shortPhraseWords: Int
 
+    /// - Parameter shortPhraseWords: raise it for a transcriber that punctuates well on its own.
     public init(cleaner: (any TranscriptPolisher)?, vocabulary: [String], context: DictationContext? = nil,
-                snippets: [Snippet] = []) {
+                snippets: [Snippet] = [], level: PolishLevel = .medium, shortPhraseWords: Int = 8) {
         self.cleaner = cleaner
         self.vocabulary = vocabulary
         self.context = context
         self.snippets = snippets
+        self.level = level
+        self.shortPhraseWords = shortPhraseWords
     }
 
     /// - Parameters:
@@ -90,12 +96,12 @@ public struct DictationPipeline: Sendable {
         var firstToken: TimeInterval?
         var polishTime: TimeInterval?
         var fallbackReason: String?
-        if let cleaner, TranscriptCleaner.needsPolish(raw) {
+        if let cleaner, TranscriptCleaner.needsPolish(raw, level: level, shortPhraseWords: shortPhraseWords) {
             onCleanupStart()
             // A failed or slow cleanup should never lose the dictation; fall back to the raw transcript.
             do {
                 if let output = try await cleaner.clean(raw, vocabulary: vocabulary, context: context,
-                                                        keepVerbatim: snippets.map(\.trigger)) {
+                                                        keepVerbatim: snippets.map(\.trigger), level: level) {
                     cleaned = output.text
                     // The on-device model replies all at once, so it has no separate first word.
                     firstToken = cleaner.engine == .claude ? output.firstToken : nil

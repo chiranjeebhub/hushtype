@@ -32,6 +32,39 @@ public enum CleanupEngine: String, CaseIterable, Codable, Identifiable, Sendable
     }
 }
 
+/// How much polishing changes what was said. "Off" is `cleanupEnabled == false`, kept apart so
+/// older settings and the iPhone app keep working.
+public enum PolishLevel: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Fillers and slips out, punctuation in. Word choice and grammar stay as spoken.
+    case light
+    /// Light, plus obvious grammar and transcription fixes. The default.
+    case medium
+    /// Medium, plus smoother sentences and tidy formatting, still in the speaker's words.
+    case high
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .light: return "Light"
+        case .medium: return "Medium"
+        case .high: return "High"
+        }
+    }
+
+    /// One extra line for the polish prompt, or nil for medium, which the base prompt describes.
+    var guidance: String? {
+        switch self {
+        case .light:
+            return "Cleanup level: light. Only remove fillers, stumbles and repeated words, apply spoken self-corrections, and fix punctuation and capitalization. Keep every other word and the grammar exactly as spoken."
+        case .medium:
+            return nil
+        case .high:
+            return "Cleanup level: high. Also smooth awkward grammar, split run-on sentences, and format clearly intended lists, while keeping the speaker's words, meaning and voice. Never add content."
+        }
+    }
+}
+
 /// Something that cleans dictated transcripts and rewrites selections: Claude or the on-device model.
 public protocol TranscriptPolisher: Sendable {
     var engine: CleanupEngine { get }
@@ -41,13 +74,18 @@ public protocol TranscriptPolisher: Sendable {
 
     /// Cleans a transcript. Returns nil when the engine declines or returns nothing.
     func clean(_ transcript: String, vocabulary: [String], context: DictationContext?,
-               keepVerbatim: [String]) async throws -> TranscriptCleaner.Output?
+               keepVerbatim: [String], level: PolishLevel) async throws -> TranscriptCleaner.Output?
 
     /// Rewrites `selection` (or writes new text when it's empty) following a spoken instruction.
     func rewrite(selection: String, instruction: String, context: DictationContext?) async throws -> TranscriptCleaner.Output?
 }
 
 public extension TranscriptPolisher {
+    func clean(_ transcript: String, vocabulary: [String], context: DictationContext?,
+               keepVerbatim: [String]) async throws -> TranscriptCleaner.Output? {
+        try await clean(transcript, vocabulary: vocabulary, context: context, keepVerbatim: keepVerbatim, level: .medium)
+    }
+
     func clean(_ transcript: String, vocabulary: [String], context: DictationContext? = nil) async throws -> TranscriptCleaner.Output? {
         try await clean(transcript, vocabulary: vocabulary, context: context, keepVerbatim: [])
     }
