@@ -118,9 +118,13 @@ final class CloudSync {
         // Simple choices take the latest value from iCloud.
         if let value = bool(Key.cleanupEnabled), value != settings.cleanupEnabled { settings.cleanupEnabled = value }
         if let value = bool(Key.useContext), value != settings.useContext { settings.useContext = value }
-        if let value = store.string(forKey: Key.language), value != settings.language {
-            settings.language = value
-            controller.prepareSpeechModel()
+        if var value = store.string(forKey: Key.language) {
+            // Another Mac (or an older version) may still say "en"; with Parakeet that's Automatic.
+            if settings.speechEngine == .parakeet, ParakeetModel.languages.contains(value) { value = "auto" }
+            if value != settings.language {
+                settings.language = value
+                controller.prepareSpeechModel()
+            }
         }
         if let value = bool(Key.soundsEnabled), value != settings.soundsEnabled { settings.soundsEnabled = value }
         if let value = bool(Key.handsFree), value != settings.handsFree {

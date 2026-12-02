@@ -268,6 +268,7 @@ final class ParakeetModel: ObservableObject {
             guard manager != nil else { return }
             ctcModels = models
             dictionaryReady = models != nil
+            if models != nil { log.info("Dictionary check ready") }
             installedBytes = Self.size(of: Self.directory) + Self.size(of: Self.ctcDirectory)
         }
     }
