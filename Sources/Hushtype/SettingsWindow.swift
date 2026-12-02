@@ -620,9 +620,10 @@ private struct DictationPane: View {
 
     private var languageSubtitle: String {
         guard settings.speechEngine == .parakeet else { return "The language you speak." }
-        return settings.language == "auto"
-            ? "Parakeet picks out English and 24 other European languages by itself, even mid-conversation."
-            : "Goes to Apple's engine, since Parakeet doesn't know it."
+        if settings.language == "auto" || ParakeetModel.supports(language: settings.language) {
+            return "Parakeet picks out English and 24 other European languages by itself, even mid-conversation."
+        }
+        return "Goes to Apple's engine, since Parakeet doesn't know it."
     }
 
     var body: some View {
