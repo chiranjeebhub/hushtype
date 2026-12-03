@@ -405,6 +405,8 @@ final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
         guard !audio.isEmpty else { return "" }
         let started = Date()
         let asr = try await manager.value
+        // A little silence after the last word gives the model the context to write it out.
+        audio.append(contentsOf: repeatElement(0, count: Int(StreamingTranscriber.trailingSilenceSeconds * Self.sampleRate)))
         Self.padToMinimum(&audio)
         var decoderState = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
         let result = try await asr.transcribe(audio, decoderState: &decoderState, reuse: reuse)
