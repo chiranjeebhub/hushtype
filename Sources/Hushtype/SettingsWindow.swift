@@ -669,6 +669,16 @@ private struct DictationPane: View {
                 }
                 ToggleRow(title: "Sounds", subtitle: "A soft chime when listening starts and stops.",
                           symbol: "speaker.wave.2", isOn: $settings.soundsEnabled)
+                ToggleRow(title: "Lower other audio",
+                          subtitle: "Music and videos dip while you dictate, then come back.",
+                          symbol: "speaker.wave.1",
+                          info: "Only when another app is playing sound. If you change the volume while it's lowered, Hushtype leaves your setting alone.",
+                          isOn: $settings.lowerAudioWhileDictating)
+                ToggleRow(title: "Paste where you started",
+                          subtitle: "If another window pops up while you talk, the text still goes to the app you started in.",
+                          symbol: "macwindow",
+                          info: "Hushtype brings that app back to the front before pasting. If it can't, nothing is pasted, and ⌃⌘V pastes it wherever you are.",
+                          isOn: $settings.pasteIntoStartApp)
                 ToggleRow(title: "Always-ready microphone",
                           subtitle: settings.alwaysReadyMic
                               ? "On: dictation starts instantly. macOS shows its orange mic dot the whole time."
@@ -683,6 +693,7 @@ private struct DictationPane: View {
         .onChange(of: settings.handsFree) { controller.applyHandsFreeSetting() }
         .onChange(of: settings.language) { controller.prepareSpeechModel() }
         .onChange(of: settings.speechEngine) { controller.prepareSpeechModel() }
+        .onChange(of: settings.streamEnglish) { controller.prepareSpeechModel() }
         .onChange(of: settings.alwaysReadyMic) { controller.applyMicMode() }
     }
 }

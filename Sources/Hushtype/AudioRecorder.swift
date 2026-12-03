@@ -8,7 +8,8 @@ import os
 /// The engine can stay running between dictations ("warm"), so a key press only flips a flag
 /// instead of waking the audio hardware. While warm, the last ~300 ms is kept in memory and
 /// replayed at the start of each recording, so a word started just before the press isn't
-/// clipped. Idle audio is never stored beyond that window and never leaves this object.
+/// clipped. At the other end, `tailSeconds` says how long to keep listening after the key is let
+/// go, so the buffer the mic was still filling makes it into the recording. Idle audio is never stored beyond that window and never leaves this object.
 ///
 /// macOS can stop the input stream without telling us (a mic switch, sleep, another app taking
 /// the device), and an engine can stay tied to a mic that has gone away. So the recorder checks
@@ -20,7 +21,7 @@ import os
 final class AudioRecorder: @unchecked Sendable {
     static let sampleRate: Double = 16_000
     /// How much idle audio to keep for the start of the next recording.
-    static let preRollSeconds: Double = 0.3
+    static let preRollSeconds: Double = 0.45
     /// A running tap delivers a buffer every ~20 ms; this long without one means the stream died.
     static let stallSeconds: Double = 0.5
     /// How many times a silent recording rebuilds the engine before giving up.
@@ -56,6 +57,9 @@ final class AudioRecorder: @unchecked Sendable {
     /// Whether any buffer has come from the mic since it was last opened.
     private var heardSinceOpen = false
     private var watchdog: DispatchWorkItem?
+    /// Gaps between recent buffers and their lengths, to know how long the last one takes to arrive.
+    private var recentGaps: [Double] = []
+    private var recentLengths: [Double] = []
     private let log = Logger(subsystem: "app.hushtype.Hushtype", category: "audio")
     private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                              sampleRate: AudioRecorder.sampleRate,
@@ -109,6 +113,8 @@ final class AudioRecorder: @unchecked Sendable {
             self.converter = converter
             lastBufferAt = ProcessInfo.processInfo.systemUptime
             heardSinceOpen = false
+            recentGaps.removeAll()
+            recentLengths.removeAll()
         }
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             self?.process(buffer)
@@ -179,6 +185,16 @@ final class AudioRecorder: @unchecked Sendable {
             return frames
         }
         return Double(count) / Self.sampleRate
+    }
+
+    /// How long to wait after the key is let go before calling `stop()`: one buffer's worth of
+    /// time (as measured on this mic) plus a little margin, so the last syllable isn't cut off.
+    var tailSeconds: Double {
+        lock.withLock {
+            let cadence = max(recentGaps.max() ?? 0, recentLengths.max() ?? 0)
+            guard cadence > 0 else { return 0.05 }
+            return min(max(cadence + 0.008, 0.02), 0.12)
+        }
     }
 
     private var isStalled: Bool {
@@ -340,7 +356,10 @@ final class AudioRecorder: @unchecked Sendable {
 
     private func process(_ buffer: AVAudioPCMBuffer) {
         let converter = lock.withLock {
-            lastBufferAt = ProcessInfo.processInfo.systemUptime
+            let now = ProcessInfo.processInfo.systemUptime
+            if heardSinceOpen { Self.keepRecent(now - lastBufferAt, in: &recentGaps) }
+            Self.keepRecent(Double(buffer.frameLength) / buffer.format.sampleRate, in: &recentLengths)
+            lastBufferAt = now
             heardSinceOpen = true
             return self.converter
         }
@@ -382,6 +401,12 @@ final class AudioRecorder: @unchecked Sendable {
         let chunk = UnsafeBufferPointer(start: channel, count: count)
         let rms = sqrt(chunk.reduce(0) { $0 + $1 * $1 } / Float(max(count, 1)))
         onLevel(min(1, rms * 8))
+    }
+
+    private static func keepRecent(_ value: Double, in values: inout [Double]) {
+        guard value.isFinite, value > 0, value < 1 else { return }
+        values.append(value)
+        if values.count > 8 { values.removeFirst(values.count - 8) }
     }
 
     enum RecorderError: LocalizedError {

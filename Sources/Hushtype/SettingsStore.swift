@@ -83,6 +83,14 @@ final class SettingsStore: ObservableObject {
     @Published var keepHistory: Bool { didSet { defaults.set(keepHistory, forKey: "keepHistory") } }
     /// Double-tap the dictation key to keep listening without holding it.
     @Published var handsFree: Bool { didSet { defaults.set(handsFree, forKey: "handsFree") } }
+    /// Turn down music and videos while dictating.
+    @Published var lowerAudioWhileDictating: Bool {
+        didSet { defaults.set(lowerAudioWhileDictating, forKey: "lowerAudioWhileDictating") }
+    }
+    /// Paste into the app the dictation started in, even if another one came to the front.
+    @Published var pasteIntoStartApp: Bool { didSet { defaults.set(pasteIntoStartApp, forKey: "pasteIntoStartApp") } }
+    /// For English, use Parakeet's streaming model, which writes while you talk.
+    @Published var streamEnglish: Bool { didSet { defaults.set(streamEnglish, forKey: "streamEnglish") } }
     /// Mirror the dictionary, snippets and style settings to iCloud. Kept per Mac.
     @Published var iCloudSync: Bool { didSet { defaults.set(iCloudSync, forKey: "iCloudSync") } }
     /// Keep the Anthropic key in iCloud Keychain. Change it with `setKeySyncing(_:)`.
@@ -107,6 +115,9 @@ final class SettingsStore: ObservableObject {
         snippets = (defaults.data(forKey: "snippets")).flatMap { try? JSONDecoder().decode([Snippet].self, from: $0) } ?? []
         keepHistory = defaults.object(forKey: "keepHistory") as? Bool ?? true
         handsFree = defaults.object(forKey: "handsFree") as? Bool ?? true
+        lowerAudioWhileDictating = defaults.object(forKey: "lowerAudioWhileDictating") as? Bool ?? true
+        pasteIntoStartApp = defaults.object(forKey: "pasteIntoStartApp") as? Bool ?? true
+        streamEnglish = defaults.object(forKey: "streamEnglish") as? Bool ?? true
         iCloudSync = defaults.bool(forKey: "iCloudSync")
         syncAPIKey = defaults.bool(forKey: "syncAPIKey")
         hasCompletedOnboarding = defaults.bool(forKey: "hasCompletedOnboarding")

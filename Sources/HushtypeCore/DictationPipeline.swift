@@ -63,16 +63,22 @@ public struct DictationPipeline: Sendable {
     let level: PolishLevel
     /// At medium, phrases up to this many words with nothing to fix skip polishing.
     let shortPhraseWords: Int
+    /// Take "um" and "uh" out when polishing doesn't run. Only for English dictation.
+    let removeFillers: Bool
 
-    /// - Parameter shortPhraseWords: raise it for a transcriber that punctuates well on its own.
+    /// - Parameters:
+    ///   - shortPhraseWords: raise it for a transcriber that punctuates well on its own.
+    ///   - removeFillers: take English hesitations out when polishing doesn't run.
     public init(cleaner: (any TranscriptPolisher)?, vocabulary: [String], context: DictationContext? = nil,
-                snippets: [Snippet] = [], level: PolishLevel = .medium, shortPhraseWords: Int = 8) {
+                snippets: [Snippet] = [], level: PolishLevel = .medium, shortPhraseWords: Int = 8,
+                removeFillers: Bool = false) {
         self.cleaner = cleaner
         self.vocabulary = vocabulary
         self.context = context
         self.snippets = snippets
         self.level = level
         self.shortPhraseWords = shortPhraseWords
+        self.removeFillers = removeFillers
     }
 
     /// - Parameters:
@@ -114,6 +120,11 @@ public struct DictationPipeline: Sendable {
             } catch {
                 fallbackReason = error.localizedDescription
             }
+        }
+        if removeFillers, polishTime == nil {
+            // Polishing didn't run (off, skipped for this app, or too slow), so nothing took them out.
+            cleaned = FillerWords.remove(from: cleaned)
+            guard !cleaned.isEmpty else { throw HushtypeError.noSpeech }
         }
         cleaned = SnippetExpander.expand(cleaned, with: snippets)
         if let context { cleaned = context.fit(cleaned) }

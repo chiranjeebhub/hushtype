@@ -28,6 +28,8 @@ final class HotkeyMonitor {
     func start() -> Bool {
         guard tap == nil else { return true }
         let mask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue)
+            | (1 << CGEventType.otherMouseDown.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -60,6 +62,10 @@ final class HotkeyMonitor {
 
     var isRunning: Bool { tap != nil }
 
+    /// Goes up with every key the user types and every click. Two dictations with the same
+    /// revision in between follow straight on from each other.
+    private(set) var inputRevision = 0
+
     /// Tells the gesture that the dictation ended on its own (an error, the Mac going to sleep).
     func reset() {
         gesture.reset()
@@ -74,7 +80,11 @@ final class HotkeyMonitor {
             if !triggerKey.isDown(in: CGEventSource.flagsState(.combinedSessionState)) {
                 perform(gesture.keyUp(at: ProcessInfo.processInfo.systemUptime))
             }
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            inputRevision &+= 1
         case .keyDown:
+            // Hushtype's own paste isn't the user typing.
+            if event.getIntegerValueField(.eventSourceUserData) != TextInserter.eventMarker { inputRevision &+= 1 }
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             perform(gesture.otherKey(isEscape: keyCode == 53)) // kVK_Escape
         case .flagsChanged:

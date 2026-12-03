@@ -66,6 +66,14 @@ final class DictationController: ObservableObject {
     private var systemObservers: [NSObjectProtocol] = []
     /// ⌃⌘V pastes the last dictation again, for when a paste missed.
     private var pasteLastShortcut: GlobalShortcut?
+    private let ducker = OutputDucker()
+    private let awake = AwakeGuard()
+    private var duckTask: Task<Void, Never>?
+    /// The app in front when the key went down, which the text goes back to.
+    private var startApp: NSRunningApplication?
+    /// The last paste, so a dictation straight after it (no typing or clicking in between)
+    /// continues it with a space and the right capital.
+    private var lastPaste: (pid: pid_t, text: String, revision: Int)?
 
     init(settings: SettingsStore) {
         self.settings = settings
@@ -189,12 +197,27 @@ final class DictationController: ObservableObject {
             }
         }
         guard settings.speechEngine == .parakeet else { return }
-        if ParakeetModel.isOnDisk {
+        let streaming = usesStreamingModel
+        if streaming, StreamingModel.isOnDisk {
+            // English goes to the streaming model, so Parakeet v3 only loads when it's needed.
+            StreamingModel.shared.warmUp()
+        } else if ParakeetModel.isOnDisk {
             ParakeetModel.shared.warmUp()
         } else if settings.hasCompletedOnboarding, ParakeetModel.shared.state == .notInstalled {
             // Parakeet is the default; Apple's engine covers dictation until the download is done.
             ParakeetModel.shared.install()
         }
+        if streaming, settings.hasCompletedOnboarding, ParakeetModel.isOnDisk,
+           StreamingModel.shared.state == .notInstalled {
+            // The streaming model comes second, once v3 is in place to cover English meanwhile.
+            StreamingModel.shared.install()
+        }
+    }
+
+    /// English dictation with Parakeet and "write while I talk" on.
+    private var usesStreamingModel: Bool {
+        settings.speechEngine == .parakeet && settings.streamEnglish
+            && StreamingModel.covers(language: settings.transcriptionOptions.language)
     }
 
     /// Parakeet when it's chosen, downloaded and knows the language; Apple's engine otherwise.
@@ -202,6 +225,15 @@ final class DictationController: ObservableObject {
     private func makeTranscription(nearbyTerms: @escaping @Sendable () async -> [String]) -> any LiveTranscription {
         engineNotice = nil
         partialToken = UUID()
+        if usesStreamingModel, let session = StreamingModel.shared.session(terms: settings.vocabulary) {
+            let token = partialToken
+            return StreamingTranscriber(session: session) { [weak self] text in
+                Task { @MainActor in self?.showPartial(text, token: token) }
+            }
+        }
+        if usesStreamingModel, StreamingModel.shared.state == .notInstalled, ParakeetModel.isOnDisk {
+            StreamingModel.shared.install()
+        }
         if settings.speechEngine == .parakeet, ParakeetModel.supports(language: settings.transcriptionOptions.language) {
             let parakeet = ParakeetModel.shared
             if let manager = parakeet.managerForDictation() {
@@ -282,8 +314,18 @@ final class DictationController: ObservableObject {
             focusCapture = capture
             settings.makeCleaner()?.prewarm()
             phase = .recording
+            startApp = NSWorkspace.shared.frontmostApplication
             overlay.show()
             if settings.soundsEnabled { Chime.playStart() }
+            awake.hold()
+            if settings.lowerAudioWhileDictating {
+                // Waits out a tap's length, so a quick tap or a double-tap's first press doesn't dip the music.
+                duckTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(HotkeyGesture.tapMaximum))
+                    guard !Task.isCancelled, let self, self.phase == .recording else { return }
+                    self.ducker.lower()
+                }
+            }
         } catch {
             session.cancel()
             hotkey.reset()
@@ -300,6 +342,7 @@ final class DictationController: ObservableObject {
         hotkey.reset()
         guard phase == .recording else { return }
         _ = recorder.stop()
+        endRecordingEnvironment()
         scheduleCoolDown()
         transcription?.cancel()
         transcription = nil
@@ -329,7 +372,28 @@ final class DictationController: ObservableObject {
     private func finishRecording() {
         guard phase == .recording else { return }
         let releasedAt = Date()
+        // The mic delivers audio in buffers, and the one holding the last syllable is still
+        // filling when the key comes up. Keep listening for one buffer's worth before closing.
+        // The phase moves on now, so a new press during the wait is ignored.
+        phase = .transcribing
+        let tail = recorder.tailSeconds
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(tail))
+            self?.completeRecording(releasedAt: releasedAt)
+        }
+    }
+
+    private func endRecordingEnvironment() {
+        duckTask?.cancel()
+        duckTask = nil
+        ducker.restore()
+        awake.release()
+    }
+
+    private func completeRecording(releasedAt: Date) {
+        guard phase == .transcribing, transcription != nil else { return }
         let seconds = recorder.stop()
+        endRecordingEnvironment()
         scheduleCoolDown()
         if settings.soundsEnabled { Chime.playStop() }
         guard let session = transcription else { return reset() }
@@ -342,7 +406,6 @@ final class DictationController: ObservableObject {
             return
         }
 
-        phase = .transcribing
         if isCommand { return runCommand(session, capture: capture, releasedAt: releasedAt) }
         let cleaner = settings.makeCleaner()
         let vocabulary = settings.vocabulary
@@ -351,7 +414,8 @@ final class DictationController: ObservableObject {
         let level = settings.polishLevel
         let appStyles = settings.appStyles
         // Parakeet punctuates and capitalizes well, so a clean sentence of a few more words can skip polishing.
-        let shortPhraseWords = session is ParakeetTranscriber ? 16 : 8
+        let shortPhraseWords = session is ParakeetTranscriber || session is StreamingTranscriber ? 16 : 8
+        let removeFillers = session is StreamingTranscriber || settings.transcriptionOptions.language == "en"
         // The controller lives for the whole app session, so capturing it strongly is fine.
         pipelineTask = Task {
             do {
@@ -368,7 +432,7 @@ final class DictationController: ObservableObject {
                 }
                 let pipeline = DictationPipeline(cleaner: rule == .off ? nil : cleaner, vocabulary: vocabulary,
                                                  context: context, snippets: snippets, level: level,
-                                                 shortPhraseWords: shortPhraseWords)
+                                                 shortPhraseWords: shortPhraseWords, removeFillers: removeFillers)
                 let result = try await pipeline.polish(transcript, releasedAt: releasedAt,
                                                        transcribedAt: transcribedAt) {
                     // Only while still waiting: a fast reply can land before this hop runs, and
@@ -427,18 +491,51 @@ final class DictationController: ObservableObject {
         if history.count > HistoryStore.limit { history.removeLast(history.count - HistoryStore.limit) }
         if settings.keepHistory { HistoryStore.save(history) }
         reset()
-        TextInserter.insert(result.text)
-        if let reason = result.fallbackReason {
-            show(notice: reason)
-        } else if let note = engineNotice {
-            show(notice: note)
+        let app = startApp
+        startApp = nil
+        var text = result.text
+        if result.kind == .dictation, let last = lastPaste, last.pid == app?.processIdentifier,
+           last.revision == hotkey.inputRevision, target?.context.textBefore.isEmpty ?? true,
+           !(target?.context.hasSelection ?? false) {
+            // Nothing was typed or clicked since the last dictation went in, so this one carries
+            // on from it. The app didn't show its text, so go by what Hushtype pasted.
+            text = DictationContext(textBefore: last.text).fit(text)
         }
+        let notice = result.fallbackReason ?? engineNotice
         engineNotice = nil
-        if let field = target?.field, let location = target?.context.selectionLocation {
-            watchForCorrections(PendingCorrection(field: field, location: location, inserted: result.text))
-        } else if settings.learnFromCorrections {
-            learningLog.info("No text field to watch for corrections in \(target?.context.appName ?? "this app", privacy: .public)")
+        Task {
+            guard await bringBack(app) else {
+                lastPaste = nil
+                show(notice: "You switched apps, so nothing was pasted. Press ⌃⌘V to paste it.")
+                return
+            }
+            TextInserter.insert(text)
+            lastPaste = app.map { (pid: $0.processIdentifier, text: text, revision: self.hotkey.inputRevision) }
+            if let notice { show(notice: notice) }
+            if let field = target?.field, let location = target?.context.selectionLocation {
+                watchForCorrections(PendingCorrection(field: field, location: location, inserted: text))
+            } else if settings.learnFromCorrections {
+                learningLog.info("No text field to watch for corrections in \(target?.context.appName ?? "this app", privacy: .public)")
+            }
         }
+    }
+
+    /// Brings the app the dictation started in back to the front, when something else came up
+    /// while the user was talking (a notification, a window that popped up). False when it's gone
+    /// or didn't come back within half a second; then nothing should be pasted.
+    private func bringBack(_ app: NSRunningApplication?) async -> Bool {
+        guard settings.pasteIntoStartApp, let app, app.bundleIdentifier != Bundle.main.bundleIdentifier,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier else { return true }
+        guard !app.isTerminated, app.activate() else { return false }
+        for _ in 0..<50 {
+            try? await Task.sleep(for: .milliseconds(10))
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
+                // A moment for its window to take keyboard focus before the paste.
+                try? await Task.sleep(for: .milliseconds(50))
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Learning from corrections
