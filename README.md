@@ -49,7 +49,13 @@ with no account (see [`sync-server/`](sync-server)). What each app keeps and sen
 - **Personal dictionary** fed to both the speech engine and Claude, and it **learns from your corrections**: fix
   the spelling of a name right after dictating it and Hushtype remembers it.
 - **Snippets**: say "my calendar link" and the full text is typed.
-- **History** saved on your Mac, searchable in Settings, and **⌃⌘V** pastes the last dictation again.
+- **Spoken formatting**: say "new line", "new paragraph", or "open quote … close quote" between phrases.
+- **Microphone choice**: Automatic records from the Mac's own mic while AirPods or another Bluetooth headset is
+  the input, so the headset doesn't drop into call mode; or pick a mic. Music and videos can dip or pause while
+  you talk.
+- **History** saved on your Mac, searchable in Settings, and **⌃⌘V** pastes the last dictation again. Optionally
+  keep recordings for a day or a week and **transcribe again** with another engine or language. A dictation that
+  fails to transcribe, or whose mic cuts out partway, is never thrown away.
 - **Speed readout**: Settings › Claude shows typical and 90th-percentile time from letting go to text.
 - **Auto-updates** with Sparkle in signed releases (see [RELEASING.md](RELEASING.md)).
 

@@ -41,6 +41,8 @@ final class DictationController: ObservableObject {
     @Published private(set) var isHandsFree = false
     /// The words heard so far, shown in the pill while the key is held (Parakeet only).
     @Published private(set) var partialText = ""
+    /// History items being transcribed again right now.
+    @Published private(set) var retranscribing: Set<UUID> = []
 
     private let settings: SettingsStore
     private let hotkey = HotkeyMonitor()
@@ -67,6 +69,14 @@ final class DictationController: ObservableObject {
     /// ⌃⌘V pastes the last dictation again, for when a paste missed.
     private var pasteLastShortcut: GlobalShortcut?
     private let ducker = OutputDucker()
+    private let mediaPauser = MediaPauser()
+    /// The audio of the dictation in progress, kept in memory so a failed one can be tried again
+    /// and, when History keeps recordings, saved.
+    private var clip: RecordingClip?
+    /// The mic cut out partway through this dictation, and what it heard is being used.
+    private var micCutOut = false
+    /// Dictations shorter than this that come out empty end quietly; longer ones say so.
+    private static let sayNothingHeardAfter = 1.0
     private let awake = AwakeGuard()
     private var duckTask: Task<Void, Never>?
     /// The app in front when the key went down, which the text goes back to.
@@ -83,11 +93,13 @@ final class DictationController: ObservableObject {
         hotkey.onCommand = { [weak self] in Task { @MainActor in self?.switchToCommand() } }
         hotkey.onLock = { [weak self] in Task { @MainActor in self?.lockHandsFree() } }
         recorder.onLevel = { [weak self] value in Task { @MainActor in self?.level = value } }
-        recorder.onNoAudio = { [weak self] in
-            MainActor.assumeIsolated { self?.micStoppedResponding() }
+        recorder.onNoAudio = { [weak self] seconds in
+            MainActor.assumeIsolated { self?.micStoppedResponding(recordedSeconds: seconds) }
         }
+        recorder.setInputChoice(settings.microphoneChoice)
         observeSleepAndLock()
         if settings.keepHistory { history = HistoryStore.load() }
+        pruneRecordings()
         pasteLastShortcut = GlobalShortcut(keyCode: kVK_ANSI_V, modifiers: controlKey | cmdKey) { [weak self] in
             Task { @MainActor in self?.pasteLast() }
         }
@@ -179,11 +191,24 @@ final class DictationController: ObservableObject {
         }
     }
 
-    /// The mic gave no audio even after the recorder reopened it.
-    private func micStoppedResponding() {
+    /// Call when the microphone setting changes.
+    func applyMicrophoneSetting() {
+        recorder.setInputChoice(settings.microphoneChoice)
+        applyMicMode()
+    }
+
+    /// The mic gave no audio even after the recorder reopened it. If it cut out partway through,
+    /// what it heard until then is still transcribed and inserted, rather than thrown away.
+    private func micStoppedResponding(recordedSeconds: Double) {
         guard phase == .recording else { return }
-        cancelRecording()
-        show(error: "Hushtype can't hear your microphone. Check the input in System Settings › Sound.")
+        guard recordedSeconds >= Self.sayNothingHeardAfter, !isCommand else {
+            cancelRecording()
+            show(error: "Hushtype can't hear your microphone. Check the input in System Settings › Sound.")
+            return
+        }
+        micCutOut = true
+        hotkey.reset()
+        finishRecording()
     }
 
     /// Downloads the on-device speech model in the background if this language doesn't have it yet.
@@ -278,18 +303,52 @@ final class DictationController: ObservableObject {
 
     /// Types the most recent dictation again at the cursor.
     func pasteLast(delay: Double = 0) {
-        guard let last = history.first else { return NSSound.beep() }
+        guard let last = history.first(where: { !$0.text.isEmpty }) else { return NSSound.beep() }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { TextInserter.insert(last.text) }
     }
 
     func clearHistory() {
         history.removeAll()
         HistoryStore.erase()
+        RecordingArchive.eraseAll()
     }
 
     /// Call when the "keep history" setting changes.
     func applyHistorySetting() {
         if settings.keepHistory { HistoryStore.save(history) } else { HistoryStore.erase() }
+    }
+
+    /// Call when "Keep recordings" changes. Deletes recordings past the new limit.
+    func applyRecordingsSetting() {
+        pruneRecordings()
+    }
+
+    /// Deletes recordings older than the setting allows. A dictation that couldn't be transcribed
+    /// keeps its recording for at least a day, so it can be tried again.
+    private func pruneRecordings() {
+        let days = settings.keepRecordingsDays
+        let failedCutoff = Date().addingTimeInterval(-86_400)
+        var referenced: Set<String> = []
+        for item in history {
+            guard let file = item.audioFile else { continue }
+            let failedRecently = item.text.isEmpty && item.date > failedCutoff
+            if failedRecently || (days > 0 && item.date > Date().addingTimeInterval(-Double(days) * 86_400)) {
+                referenced.insert(file)
+            }
+        }
+        let removed = RecordingArchive.prune(keepingDays: max(days, referenced.isEmpty ? 0 : 1), referenced: referenced)
+        guard !removed.isEmpty else { return }
+        var changed = false
+        for index in history.indices {
+            if let file = history[index].audioFile, removed.contains(file) {
+                history[index].audioFile = nil
+                changed = true
+            }
+        }
+        // Failed dictations whose recording is gone have nothing left to show.
+        let before = history.count
+        history.removeAll { $0.text.isEmpty && $0.audioFile == nil }
+        if (changed || history.count != before), settings.keepHistory { HistoryStore.save(history) }
     }
 
     func copyToClipboard(_ text: String) {
@@ -308,22 +367,29 @@ final class DictationController: ObservableObject {
         let session = makeTranscription {
             await capture?.value.context.nearbyTerms ?? []
         }
+        let clip = RecordingClip()
         do {
-            try recorder.start(onBuffer: session.append)
+            try recorder.start { buffer in
+                session.append(buffer)
+                clip.append(buffer)
+            }
             transcription = session
             focusCapture = capture
-            settings.makeCleaner()?.prewarm()
+            self.clip = clip
+            micCutOut = false
+            settings.makeCleaner()?.prewarm(level: settings.polishLevel, keepsVerbatim: !settings.snippets.isEmpty)
             phase = .recording
             startApp = NSWorkspace.shared.frontmostApplication
             overlay.show()
             if settings.soundsEnabled { Chime.playStart() }
             awake.hold()
-            if settings.lowerAudioWhileDictating {
-                // Waits out a tap's length, so a quick tap or a double-tap's first press doesn't dip the music.
+            if settings.otherAudio != .keep {
+                // Waits out a tap's length, so a quick tap or a double-tap's first press doesn't touch the music.
+                let mode = settings.otherAudio
                 duckTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(HotkeyGesture.tapMaximum))
                     guard !Task.isCancelled, let self, self.phase == .recording else { return }
-                    self.ducker.lower()
+                    if mode == .pause { self.mediaPauser.pause() } else { self.ducker.lower() }
                 }
             }
         } catch {
@@ -347,6 +413,7 @@ final class DictationController: ObservableObject {
         transcription?.cancel()
         transcription = nil
         focusCapture = nil
+        clip = nil
         reset()
     }
 
@@ -387,6 +454,7 @@ final class DictationController: ObservableObject {
         duckTask?.cancel()
         duckTask = nil
         ducker.restore()
+        mediaPauser.resume()
         awake.release()
     }
 
@@ -400,6 +468,10 @@ final class DictationController: ObservableObject {
         transcription = nil
         let capture = focusCapture
         focusCapture = nil
+        let clip = self.clip
+        self.clip = nil
+        let cutOut = micCutOut
+        micCutOut = false
         guard seconds >= Self.minimumRecordingSeconds else {
             session.cancel()
             reset()
@@ -416,6 +488,8 @@ final class DictationController: ObservableObject {
         // Parakeet punctuates and capitalizes well, so a clean sentence of a few more words can skip polishing.
         let shortPhraseWords = session is ParakeetTranscriber || session is StreamingTranscriber ? 16 : 8
         let removeFillers = session is StreamingTranscriber || settings.transcriptionOptions.language == "en"
+        let engineName = Self.engineName(of: session)
+        let language = session is AppleSpeechTranscriber ? settings.transcriptionOptions.language : nil
         // The controller lives for the whole app session, so capturing it strongly is fine.
         pipelineTask = Task {
             do {
@@ -433,16 +507,111 @@ final class DictationController: ObservableObject {
                 let pipeline = DictationPipeline(cleaner: rule == .off ? nil : cleaner, vocabulary: vocabulary,
                                                  context: context, snippets: snippets, level: level,
                                                  shortPhraseWords: shortPhraseWords, removeFillers: removeFillers)
-                let result = try await pipeline.polish(transcript, releasedAt: releasedAt,
+                var result = try await pipeline.polish(transcript, releasedAt: releasedAt,
                                                        transcribedAt: transcribedAt) {
                     // Only while still waiting: a fast reply can land before this hop runs, and
                     // must not leave the menu bar stuck on "Polishing…".
                     Task { @MainActor in if self.phase == .transcribing { self.phase = .cleaning } }
                 }
+                result.engineName = engineName
+                result.language = language
+                if cutOut, result.fallbackReason == nil {
+                    result.fallbackReason = "Your mic cut out, so Hushtype stopped there and inserted what it heard."
+                }
                 deliver(result, into: captured)
+                if settings.keepRecordingsDays > 0, let clip { saveRecording(clip, for: result.id) }
             } catch HushtypeError.noSpeech {
+                if seconds >= Self.sayNothingHeardAfter {
+                    show(notice: cutOut ? "Your mic cut out before Hushtype heard any words."
+                                        : "Hushtype didn't catch any words.")
+                } else {
+                    reset()
+                }
+            } catch is CancellationError {
                 reset()
             } catch {
+                // Keep the recording so the dictation isn't lost: History can transcribe it again.
+                let message = error.localizedDescription
+                if let clip {
+                    let appName = await capture?.value.context.appName
+                    keepFailedDictation(clip, reason: message, engineName: engineName, language: language,
+                                        appName: appName)
+                    show(error: "\(message) Your recording is in History, where you can try it again.")
+                } else {
+                    show(error: message)
+                }
+            }
+        }
+    }
+
+    private static func engineName(of session: any LiveTranscription) -> String {
+        session is AppleSpeechTranscriber ? SpeechEngine.apple.title : SpeechEngine.parakeet.title
+    }
+
+    // MARK: - Recordings
+
+    private func saveRecording(_ clip: RecordingClip, for id: UUID) {
+        Task {
+            guard let name = await RecordingArchive.save(clip, id: id) else { return }
+            guard let index = history.firstIndex(where: { $0.id == id }) else {
+                // The dictation left History meanwhile (cleared), so its recording goes too.
+                pruneRecordings()
+                return
+            }
+            history[index].audioFile = name
+            if settings.keepHistory { HistoryStore.save(history) }
+        }
+    }
+
+    /// Puts a dictation that couldn't be transcribed into History with its recording, so it can
+    /// be tried again from there.
+    private func keepFailedDictation(_ clip: RecordingClip, reason: String, engineName: String, language: String?,
+                                     appName: String?) {
+        let item = DictationResult(raw: "", cleaned: "", timings: DictationTimings(transcribe: 0, total: 0),
+                                   appName: appName, fallbackReason: reason, engineName: engineName, language: language)
+        history.insert(item, at: 0)
+        if history.count > HistoryStore.limit { history.removeLast(history.count - HistoryStore.limit) }
+        saveRecording(clip, for: item.id)
+    }
+
+    /// Transcribes a kept recording again, with `engine` and (for Apple's engine) `language`, and
+    /// polishes it the way a dictation is polished, without the app's context. The new text
+    /// replaces the old, which is kept among the earlier versions.
+    func transcribeAgain(_ id: UUID, engine: SpeechEngine, language: String?) {
+        guard let item = history.first(where: { $0.id == id }), let file = item.audioFile,
+              !retranscribing.contains(id) else { return }
+        retranscribing.insert(id)
+        let session: any LiveTranscription
+        let usedEngine: SpeechEngine
+        if engine == .parakeet, let manager = ParakeetModel.shared.managerForDictation() {
+            let check = ParakeetModel.shared.dictionaryCheck(for: settings.vocabulary)
+            session = ParakeetTranscriber(manager: manager, dictionaryCheck: { await check?.value })
+            usedEngine = .parakeet
+        } else {
+            session = AppleSpeechTranscriber(options: TranscriptionOptions(language: language,
+                                                                           vocabulary: settings.vocabulary))
+            usedEngine = .apple
+        }
+        let pipeline = DictationPipeline(cleaner: settings.makeCleaner(), vocabulary: settings.vocabulary,
+                                         snippets: settings.snippets, level: settings.polishLevel,
+                                         shortPhraseWords: usedEngine == .parakeet ? 16 : 8,
+                                         removeFillers: usedEngine == .parakeet || language == "en")
+        Task {
+            defer { retranscribing.remove(id) }
+            do {
+                let buffers = try await Task.detached(priority: .userInitiated) { try RecordingArchive.load(file) }.value
+                buffers.forEach(session.append)
+                let transcript = try await session.finish()
+                let result = try await pipeline.polish(transcript, releasedAt: Date())
+                guard let index = history.firstIndex(where: { $0.id == id }) else { return }
+                history[index] = history[index].replacingText(raw: result.raw, cleaned: result.cleaned,
+                                                              engineName: usedEngine.title,
+                                                              language: usedEngine == .apple ? language : nil)
+                if settings.keepHistory { HistoryStore.save(history) }
+            } catch HushtypeError.noSpeech {
+                show(notice: "Hushtype didn't catch any words in that recording.")
+            } catch {
+                session.cancel()
                 show(error: error.localizedDescription)
             }
         }
@@ -693,7 +862,7 @@ final class DictationController: ObservableObject {
 
     /// Release-to-paste percentiles over recent dictations.
     var latency: LatencyStats? {
-        LatencyStats(history.filter { $0.kind == .dictation }.map(\.duration))
+        LatencyStats(history.filter { $0.kind == .dictation && !$0.text.isEmpty }.map(\.duration))
     }
 
     private func reset() {

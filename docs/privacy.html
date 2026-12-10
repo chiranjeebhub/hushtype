@@ -121,7 +121,7 @@ footer a:hover{color:var(--fg)}
     <span class="eyebrow">Privacy Policy</span>
     <h1>Your words are yours.</h1>
     <p class="lede">Hushtype turns speech into text on your own device. There are no accounts, no analytics and no ads. This page explains exactly what stays on your device, what can leave it, and how to turn each part off.</p>
-    <span class="meta">Effective 24 November 2026 · Applies to Hushtype for Mac, iPhone and iPad, and Android</span>
+    <span class="meta">Effective 11 December 2026 · Applies to Hushtype for Mac, iPhone and iPad, and Android</span>
   </div>
 </div>
 
@@ -141,7 +141,7 @@ footer a:hover{color:var(--fg)}
 
   <div>
     <div class="summary" aria-label="Summary">
-      <div><b>Audio stays on your device</b><span>Speech is transcribed on your Mac, iPhone or Android phone. Recordings are never uploaded or saved.</span></div>
+      <div><b>Audio stays on your device</b><span>Speech is transcribed on your Mac, iPhone or Android phone. Recordings are never uploaded.</span></div>
       <div><b>No accounts or tracking</b><span>No sign-in, no analytics, no advertising identifiers, no crash reporters.</span></div>
       <div class="opt"><b>Claude polish is your choice</b><span>If you turn it on with your own API key, the text (never audio) goes straight to Anthropic. Or polish on-device.</span></div>
       <div class="opt"><b>Sync is end-to-end encrypted</b><span>Your dictionary and snippets are encrypted before they leave the device. Our server can't read them.</span></div>
@@ -157,7 +157,8 @@ footer a:hover{color:var(--fg)}
       <section id="device">
         <h2>What stays on your device</h2>
         <h3>Your voice</h3>
-        <p>On Mac, iPhone and iPad, Hushtype uses Apple's on-device speech recognition (SpeechAnalyzer). Audio from the microphone is turned into text in memory and then discarded. It is never written to disk and never sent anywhere.</p>
+        <p>On Mac, iPhone and iPad, Hushtype uses Apple's on-device speech recognition (SpeechAnalyzer). Audio from the microphone is turned into text in memory and then discarded. It is never sent anywhere.</p>
+        <p>On Mac, two things keep a recording on disk, so a dictation can be transcribed again: a dictation that couldn't be transcribed keeps its recording for one day, and if you turn on <strong>Keep recordings</strong> in History, each dictation's recording is kept for 1 or 7 days. Recordings stay on the Mac, are deleted automatically when that time is up, and <strong>Clear</strong> in History deletes them all.</p>
         <p>On Android, Hushtype uses the phone's on-device speech recognizer when <strong>Recognize speech on this phone</strong> is on, which is the default. If you turn that setting off, or your phone has no on-device recognizer for your language, Android's system speech service is used instead, and that service (usually Google's) may process the audio on its own servers under its own privacy policy.</p>
         <h3>Things Hushtype saves</h3>
         <div class="scroll">
@@ -165,6 +166,7 @@ footer a:hover{color:var(--fg)}
           <thead><tr><th>What</th><th>Where</th><th>Details</th></tr></thead>
           <tbody>
             <tr><td>Dictation history</td><td>On the device</td><td>Your recent dictations so you can copy them again: up to 200 on Mac, 100 on iPhone, 300 on Android. You can delete entries or clear the history, and on Mac you can turn history off.</td></tr>
+            <tr><td>Recordings (Mac)</td><td>On the device</td><td>Only for a dictation that couldn't be transcribed (kept one day), or when you turn on Keep recordings (kept 1 or 7 days). Deleted automatically after that.</td></tr>
             <tr><td>Dictionary and snippets</td><td>On the device</td><td>Words and names you add, words Hushtype learns from your corrections, and your text shortcuts.</td></tr>
             <tr><td>Settings</td><td>On the device</td><td>Your preferences, such as the dictation key and style.</td></tr>
             <tr><td>Anthropic API key</td><td>Keychain / Android Keystore</td><td>Stored in the Mac or iPhone Keychain, or encrypted with a key held in the Android Keystore.</td></tr>
@@ -235,7 +237,7 @@ footer a:hover{color:var(--fg)}
           <li>We don't collect analytics, usage statistics, crash reports or advertising identifiers.</li>
           <li>We don't sell, rent or share your data, and we don't show ads.</li>
           <li>We don't track you across apps or websites.</li>
-          <li>We don't upload your audio, keep recordings, or use your dictations to train anything.</li>
+          <li>We don't upload your audio or use your dictations to train anything.</li>
         </ul>
         <p>This website is static and hosted on GitHub Pages. It sets no cookies and runs no analytics. It loads fonts from Google Fonts and reads the star count from GitHub, so those services see your IP address when you visit.</p>
       </section>
