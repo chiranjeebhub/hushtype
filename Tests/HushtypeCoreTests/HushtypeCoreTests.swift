@@ -419,3 +419,47 @@ final class OnDeviceCleanerTests: XCTestCase {
         XCTAssertFalse(meeting?.text.lowercased().contains("um") ?? true)
     }
 }
+
+final class FillerWordsTests: XCTestCase {
+    func testRemovesFillersAndTheirCommas() {
+        XCTAssertEqual(FillerWords.remove(from: "Um, so I think we should go."), "So I think we should go.")
+        XCTAssertEqual(FillerWords.remove(from: "I think, uh, we should go."), "I think, we should go.")
+        XCTAssertEqual(FillerWords.remove(from: "We should go, uh."), "We should go.")
+        XCTAssertEqual(FillerWords.remove(from: "Hello. Erm, how are you?"), "Hello. How are you?")
+    }
+
+    func testLeavesWordsThatOnlyLookLikeFillers() {
+        XCTAssertEqual(FillerWords.remove(from: "Grab the umbrella ahead of the ER visit."),
+                       "Grab the umbrella ahead of the ER visit.")
+        XCTAssertEqual(FillerWords.remove(from: "She said uh-huh."), "She said uh-huh.")
+    }
+
+    func testOnlyFillersLeavesNothing() {
+        XCTAssertEqual(FillerWords.remove(from: "Um."), "")
+    }
+
+    func testPipelineRemovesFillersWithoutPolishing() async throws {
+        let pipeline = DictationPipeline(cleaner: nil, vocabulary: [], removeFillers: true)
+        let result = try await pipeline.polish("Um, send it tomorrow.", releasedAt: Date())
+        XCTAssertEqual(result.text, "Send it tomorrow.")
+        let kept = try await DictationPipeline(cleaner: nil, vocabulary: []).polish("Um, send it tomorrow.", releasedAt: Date())
+        XCTAssertEqual(kept.text, "Um, send it tomorrow.")
+    }
+}
+
+final class PastePacingTests: XCTestCase {
+    func testRecognizesRemoteAndVMApps() {
+        XCTAssertTrue(PastePacing.isRemote(bundleID: "com.microsoft.rdc.macos"))
+        XCTAssertTrue(PastePacing.isRemote(bundleID: "com.parallels.desktop.console"))
+        XCTAssertTrue(PastePacing.isRemote(bundleID: "com.apple.ScreenSharing"))
+        XCTAssertFalse(PastePacing.isRemote(bundleID: "com.apple.Notes"))
+        XCTAssertFalse(PastePacing.isRemote(bundleID: nil))
+    }
+}
+
+final class ContinuationTests: XCTestCase {
+    func testFollowOnDictationJoinsThePreviousOne() {
+        XCTAssertEqual(DictationContext(textBefore: "I'll send the report").fit("Tomorrow morning."), " tomorrow morning.")
+        XCTAssertEqual(DictationContext(textBefore: "That's done.").fit("Next, the budget."), " Next, the budget.")
+    }
+}

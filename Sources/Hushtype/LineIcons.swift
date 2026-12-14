@@ -4,7 +4,7 @@ import SwiftUI
 // Settings draws exactly the icons the design shows rather than the nearest SF Symbol.
 
 enum LineIcon: String, CaseIterable {
-    case gear, sparkles, book, snippet, clock, shield, mic, keyboard, info, lock, monitor, search, check, updown, warn, cursor, key, cloud, house, plus, minus, arrow, refresh, globe, bell, power, down, wand, hands
+    case gear, sparkles, book, snippet, clock, shield, mic, keyboard, info, lock, monitor, search, check, updown, warn, cursor, key, cloud, house, plus, minus, arrow, refresh, globe, bell, power, down, wand, hands, speaker
 
     /// The icon's outline on the design's 24×24 grid.
     var path: Path {
@@ -292,6 +292,16 @@ enum LineIcon: String, CaseIterable {
             p.move(to: CGPoint(x: 10.3, y: 21))
             p.addCurve(to: CGPoint(x: 12, y: 22.051), control1: CGPoint(x: 10.622, y: 21.644), control2: CGPoint(x: 11.28, y: 22.051))
             p.addCurve(to: CGPoint(x: 13.7, y: 21), control1: CGPoint(x: 12.72, y: 22.051), control2: CGPoint(x: 13.378, y: 21.644))
+        case .speaker:
+            p.move(to: CGPoint(x: 11, y: 4.7))
+            p.addLine(to: CGPoint(x: 6.4, y: 8))
+            p.addLine(to: CGPoint(x: 3, y: 8))
+            p.addLine(to: CGPoint(x: 3, y: 16))
+            p.addLine(to: CGPoint(x: 6.4, y: 16))
+            p.addLine(to: CGPoint(x: 11, y: 19.3))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 16, y: 9))
+            p.addQuadCurve(to: CGPoint(x: 16, y: 15), control: CGPoint(x: 18.6, y: 12))
         case .power:
             p.move(to: CGPoint(x: 12, y: 2))
             p.addLine(to: CGPoint(x: 12, y: 12))
@@ -362,6 +372,7 @@ extension LineIcon {
         case "macwindow": self = .monitor
         case "hand.raised": self = .hands
         case "speaker.wave.2": self = .bell
+        case "speaker.wave.1": self = .speaker
         case "wand.and.stars": self = .wand
         case "lock": self = .lock
         case "icloud": self = .cloud

@@ -13,9 +13,9 @@ let package = Package(
     dependencies: [
         // Auto-updates for builds distributed outside the App Store.
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.0"),
-        // Parakeet speech-to-text on the Neural Engine, the optional second speech engine. Only
+        // Parakeet speech-to-text on the Neural Engine (0.18.5 adds the streaming English model). Only
         // speech recognition is used, so text-to-speech, diarization and the NeMo normalizer are left out.
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.17.7", traits: []),
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.5", traits: []),
     ],
     targets: [
         // Pure pipeline logic: on-device speech-to-text and Claude cleanup. No AppKit.

@@ -5,6 +5,7 @@ import SwiftUI
 struct SpeechEngineSection: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject private var parakeet = ParakeetModel.shared
+    @ObservedObject private var streaming = StreamingModel.shared
     @State private var confirmRemove = false
 
     private var usingParakeet: Bool { settings.speechEngine == .parakeet }
@@ -21,6 +22,19 @@ struct SpeechEngineSection: View {
             parakeetStatus
                 .padding(16)
                 .opacity(usingParakeet ? 1 : 0.6)
+            if usingParakeet && StreamingModel.covers(language: settings.transcriptionOptions.language) {
+                Divider().opacity(0.6).padding(.horizontal, 16)
+                ToggleRow(title: "Write while I talk",
+                          subtitle: streamingSubtitle,
+                          symbol: "text.cursor",
+                          info: "A second Parakeet model, made for English, turns your words into text as you say them instead of after. When you let go, only the last moment is left to write, so the text lands almost at once. It also scores better on English than the main model. Other languages keep using the main model.",
+                          isOn: Binding(get: { settings.streamEnglish }, set: { on in
+                              settings.streamEnglish = on
+                              if on, streaming.state != .ready { streaming.install() }
+                          }))
+                    .padding(.vertical, 4)
+                    .transition(.opacity)
+            }
             if usingParakeet && !languageSupported {
                 Divider().opacity(0.6).padding(.horizontal, 16)
                 Callout(symbol: "info.circle", tint: .secondary, title: "Apple's engine takes this language",
@@ -43,11 +57,16 @@ struct SpeechEngineSection: View {
         .animation(.easeInOut(duration: 0.2), value: settings.speechEngine)
         .animation(.easeInOut(duration: 0.2), value: parakeet.state)
         .animation(.easeInOut(duration: 0.2), value: parakeet.isLoaded)
-        .onAppear { parakeet.refresh() }
+        .animation(.easeInOut(duration: 0.2), value: streaming.state)
+        .onAppear {
+            parakeet.refresh()
+            streaming.refresh()
+        }
         .confirmationDialog("Remove Parakeet from this Mac?", isPresented: $confirmRemove) {
             Button("Remove", role: .destructive) {
                 settings.speechEngine = .apple
                 parakeet.remove()
+                streaming.remove()
             }
         } message: {
             Text("Dictation switches to Apple's engine. You can download Parakeet again any time.")
@@ -205,6 +224,24 @@ struct SpeechEngineSection: View {
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private var streamingSubtitle: String {
+        guard settings.streamEnglish else {
+            return "Off: English is written after you let go, like other languages."
+        }
+        switch streaming.state {
+        case .notInstalled:
+            return "English appears as you speak and is ready the moment you let go. A one-time download of about \(Self.megabytes(StreamingModel.approximateDownloadBytes)), after Parakeet."
+        case .downloading(let value):
+            return "Downloading, \(Int(value * 100))%. Parakeet covers English until it's done."
+        case .preparing:
+            return "Getting it ready for this Mac's Neural Engine. The first time takes up to a minute."
+        case .ready:
+            return "On: English is written as you speak, so it's ready the moment you let go."
+        case .failed(let message):
+            return "\(message) Parakeet covers English meanwhile. Turn this off and on to try again."
         }
     }
 
