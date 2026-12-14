@@ -35,9 +35,19 @@ public struct DictationResult: Identifiable, Equatable, Codable, Sendable {
     public var appName: String?
     /// Why the polished version wasn't used, when it wasn't ("timed out", an error message).
     public var fallbackReason: String?
+    /// The saved recording's file name, while History keeps recordings.
+    public var audioFile: String?
+    /// Which speech engine heard it ("Parakeet", "Apple"), shown in History.
+    public var engineName: String?
+    /// The language it was heard in, when one was set ("en", "hi"); nil for automatic.
+    public var language: String?
+    /// Earlier versions of the text, newest first, kept when it's transcribed again.
+    public var earlierTexts: [String]?
 
     public init(id: UUID = UUID(), raw: String, cleaned: String, date: Date = Date(), timings: DictationTimings,
-                kind: Kind = .dictation, appName: String? = nil, fallbackReason: String? = nil) {
+                kind: Kind = .dictation, appName: String? = nil, fallbackReason: String? = nil,
+                audioFile: String? = nil, engineName: String? = nil, language: String? = nil,
+                earlierTexts: [String]? = nil) {
         self.id = id
         self.raw = raw
         self.cleaned = cleaned
@@ -46,6 +56,25 @@ public struct DictationResult: Identifiable, Equatable, Codable, Sendable {
         self.kind = kind
         self.appName = appName
         self.fallbackReason = fallbackReason
+        self.audioFile = audioFile
+        self.engineName = engineName
+        self.language = language
+        self.earlierTexts = earlierTexts
+    }
+
+    /// How many earlier versions are kept after transcribing again.
+    public static let earlierTextLimit = 5
+
+    /// This dictation with a new transcript and text, keeping the old text among the earlier versions.
+    public func replacingText(raw: String, cleaned: String, engineName: String?, language: String?) -> DictationResult {
+        var earlier = [self.cleaned] + (earlierTexts ?? [])
+        earlier.removeAll { $0 == cleaned || $0.isEmpty }
+        var copy = DictationResult(id: id, raw: raw, cleaned: cleaned, date: date, timings: timings, kind: kind,
+                                   appName: appName, fallbackReason: nil, audioFile: audioFile,
+                                   engineName: engineName, language: language,
+                                   earlierTexts: Array(earlier.prefix(Self.earlierTextLimit)))
+        if copy.earlierTexts?.isEmpty == true { copy.earlierTexts = nil }
+        return copy
     }
 
     public var text: String { cleaned }
@@ -65,13 +94,16 @@ public struct DictationPipeline: Sendable {
     let shortPhraseWords: Int
     /// Take "um" and "uh" out when polishing doesn't run. Only for English dictation.
     let removeFillers: Bool
+    /// Turn "new line", "new paragraph" and "open quote … close quote" into what they say.
+    let spokenFormatting: Bool
 
     /// - Parameters:
     ///   - shortPhraseWords: raise it for a transcriber that punctuates well on its own.
     ///   - removeFillers: take English hesitations out when polishing doesn't run.
+    ///   - spokenFormatting: turn spoken "new line" and quote commands into line breaks and quotes.
     public init(cleaner: (any TranscriptPolisher)?, vocabulary: [String], context: DictationContext? = nil,
                 snippets: [Snippet] = [], level: PolishLevel = .medium, shortPhraseWords: Int = 8,
-                removeFillers: Bool = false) {
+                removeFillers: Bool = false, spokenFormatting: Bool = true) {
         self.cleaner = cleaner
         self.vocabulary = vocabulary
         self.context = context
@@ -79,6 +111,7 @@ public struct DictationPipeline: Sendable {
         self.level = level
         self.shortPhraseWords = shortPhraseWords
         self.removeFillers = removeFillers
+        self.spokenFormatting = spokenFormatting
     }
 
     /// - Parameters:
@@ -125,6 +158,11 @@ public struct DictationPipeline: Sendable {
             // Polishing didn't run (off, skipped for this app, or too slow), so nothing took them out.
             cleaned = FillerWords.remove(from: cleaned)
             guard !cleaned.isEmpty else { throw HushtypeError.noSpeech }
+        }
+        if spokenFormatting {
+            // After polishing, which keeps the commands as words and adds the punctuation that
+            // marks them as commands rather than part of a sentence.
+            cleaned = SpokenFormatting.apply(cleaned)
         }
         cleaned = SnippetExpander.expand(cleaned, with: snippets)
         if let context { cleaned = context.fit(cleaned) }

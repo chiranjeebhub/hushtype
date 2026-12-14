@@ -124,7 +124,7 @@ private struct MenuContent: View {
             Button("Restart to Turn On the Dictation Key", systemImage: "arrow.clockwise") { Permissions.relaunch() }
         }
 
-        if let last = controller.history.first {
+        if let last = controller.history.first(where: { !$0.text.isEmpty }) {
             Text("Last one took \(last.duration.seconds)")
         }
 
@@ -134,7 +134,7 @@ private struct MenuContent: View {
                 .keyboardShortcut("v", modifiers: [.control, .command])
             Menu("Recent", systemImage: "clock.arrow.circlepath") {
                 Text("Click to copy")
-                ForEach(controller.history.prefix(10)) { item in
+                ForEach(controller.history.filter { !$0.text.isEmpty }.prefix(10)) { item in
                     Button(item.text.truncated(to: 60)) { controller.copyToClipboard(item.text) }
                 }
                 Divider()

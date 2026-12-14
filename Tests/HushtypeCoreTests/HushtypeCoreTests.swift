@@ -463,3 +463,51 @@ final class ContinuationTests: XCTestCase {
         XCTAssertEqual(DictationContext(textBefore: "That's done.").fit("Next, the budget."), " Next, the budget.")
     }
 }
+
+final class SpokenFormattingTests: XCTestCase {
+    func testNewLineAndParagraphAtPhraseBoundaries() {
+        XCTAssertEqual(SpokenFormatting.apply("Hi Sam, new line, thanks for the update."),
+                       "Hi Sam,\nThanks for the update.")
+        XCTAssertEqual(SpokenFormatting.apply("Thanks. New paragraph. Best, Chiranjeeb"),
+                       "Thanks.\n\nBest, Chiranjeeb")
+        XCTAssertEqual(SpokenFormatting.apply("First point. Newline. Second point."), "First point.\nSecond point.")
+    }
+
+    func testLeavesEverydaySpeechAlone() {
+        XCTAssertEqual(SpokenFormatting.apply("We launched a new line of products."),
+                       "We launched a new line of products.")
+        XCTAssertEqual(SpokenFormatting.apply("I need a new line."), "I need a new line.")
+        XCTAssertEqual(SpokenFormatting.apply("The stock hit a close quote today."), "The stock hit a close quote today.")
+    }
+
+    func testQuotesComeInPairs() {
+        XCTAssertEqual(SpokenFormatting.apply("He said, open quote, hello there, close quote."),
+                       "He said, \"hello there\".")
+        XCTAssertEqual(SpokenFormatting.apply("She said open quote yes unquote and left"), "She said \"yes\" and left")
+    }
+
+    func testPipelineFormatsWithoutPolishing() async throws {
+        let pipeline = DictationPipeline(cleaner: nil, vocabulary: [])
+        let result = try await pipeline.polish("Hi Sam, new line, see you soon.", releasedAt: Date())
+        XCTAssertEqual(result.text, "Hi Sam,\nSee you soon.")
+    }
+}
+
+final class DictationResultTests: XCTestCase {
+    func testOldHistoryStillDecodes() throws {
+        let json = #"[{"id":"7F1E2C3A-1111-2222-3333-444455556666","raw":"hi","cleaned":"Hi.","date":0,"timings":{"transcribe":0.1,"total":0.2},"kind":"dictation"}]"#
+        let items = try JSONDecoder().decode([DictationResult].self, from: Data(json.utf8))
+        XCTAssertEqual(items.first?.text, "Hi.")
+        XCTAssertNil(items.first?.audioFile)
+    }
+
+    func testTranscribingAgainKeepsEarlierVersions() {
+        var item = DictationResult(raw: "one", cleaned: "One.", timings: DictationTimings(transcribe: 0, total: 0))
+        for index in 2...8 {
+            item = item.replacingText(raw: "v\(index)", cleaned: "V\(index).", engineName: "Apple", language: "en")
+        }
+        XCTAssertEqual(item.text, "V8.")
+        XCTAssertEqual(item.earlierTexts, ["V7.", "V6.", "V5.", "V4.", "V3."])
+        XCTAssertEqual(item.engineName, "Apple")
+    }
+}

@@ -2,7 +2,7 @@ import AVFoundation
 import CoreAudio
 import os
 
-/// Captures the default microphone, converts it to 16 kHz mono, and hands each buffer to the
+/// Captures the microphone, converts it to 16 kHz mono, and hands each buffer to the
 /// live transcriber as it arrives.
 ///
 /// The engine can stay running between dictations ("warm"), so a key press only flips a flag
@@ -15,6 +15,11 @@ import os
 /// the device), and an engine can stay tied to a mic that has gone away. So the recorder checks
 /// that buffers are really arriving, and when they aren't it throws the engine away and opens
 /// the current default mic on a new one.
+///
+/// Normally the engine follows the system's input and isn't tied to a device. Only when the
+/// microphone choice calls for another mic (the Mac's own mic while AirPods are the input, or one
+/// picked in Settings) is the input bound to that device; if a bound mic stays silent, the
+/// recording falls back to the system input.
 ///
 /// Engine control (`prepare`, `warmUp`, `start`, `stop`, `coolDown`, `rebuild`) happens on the
 /// main thread; buffers arrive on the audio thread and shared state is guarded by `lock`.
@@ -35,8 +40,11 @@ final class AudioRecorder: @unchecked Sendable {
 
     /// Called on the audio thread with a 0...1 loudness value for the overlay meter.
     var onLevel: (Float) -> Void = { _ in }
-    /// Called on the main thread when a recording gets no audio even after rebuilding the engine.
-    var onNoAudio: () -> Void = {}
+    /// Called on the main thread when the mic stops delivering audio during a recording and
+    /// rebuilding the engine doesn't bring it back, with the seconds recorded before it stopped.
+    var onNoAudio: (_ recordedSeconds: Double) -> Void = { _ in }
+    /// Which microphone to record from. Change it with `setInputChoice(_:)`.
+    private(set) var inputChoice: InputDevices.Choice = .automatic
 
     private var engine = AVAudioEngine()
     private let lock = NSLock()
@@ -50,6 +58,16 @@ final class AudioRecorder: @unchecked Sendable {
     private var lastBufferAt: TimeInterval = 0
     private var configObserver: NSObjectProtocol?
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
+    private var deviceListListener: AudioObjectPropertyListenerBlock?
+    /// Whether the open mic was bound to a device rather than following the system input.
+    private var boundToDevice = false
+    /// A bound mic went silent during this recording, so follow the system input until it ends.
+    private var avoidBinding = false
+    /// Whether the current engine's input unit has been set up, after which it can't be rebound.
+    private var engineTouched = false
+    /// Whether the current engine's input was ever bound to a device. Such an engine stays on
+    /// that device, so it's replaced before following the system input again.
+    private var engineBound = false
     private var pendingDeviceChange: DispatchWorkItem?
     private var reopenCheck: DispatchWorkItem?
     /// The input device that was the default when the mic opened.
@@ -81,28 +99,74 @@ final class AudioRecorder: @unchecked Sendable {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main,
                                                    defaultInputListener)
         }
+        if let deviceListListener {
+            var address = Self.deviceListAddress
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main,
+                                                   deviceListListener)
+        }
+    }
+
+    /// Switches microphones. An open mic moves to the new one right away; a recording in progress
+    /// keeps its mic until it ends.
+    func setInputChoice(_ choice: InputDevices.Choice) {
+        guard choice != inputChoice else { return }
+        inputChoice = choice
+        guard !isRecording else { return }
+        let wasWarm = isWarm
+        rebuild()
+        if wasWarm {
+            do { try warmUp() } catch { log.error("Mic didn't reopen on the new microphone") }
+        }
+    }
+
+    /// The device the next recording should bind to, or nil to follow the system input.
+    private var wantedDevice: InputDevices.Device? {
+        avoidBinding ? nil : InputDevices.resolve(inputChoice)
     }
 
     /// Readies the audio graph without opening the mic, so a cold start is faster.
     func prepare() {
-        guard !isWarm else { return }
+        // A mic that will be bound to a device is set up at open time instead, since a prepared
+        // input can't be moved to another device.
+        guard !isWarm, wantedDevice == nil else { return }
+        if engineBound { replaceEngine() }
         _ = engine.inputNode
+        engineTouched = true
         engine.prepare()
     }
 
     /// Opens the mic and keeps it running between recordings. If it was already open but has
     /// stopped delivering audio, it is reopened on a new engine.
     func warmUp() throws {
+        let target = wantedDevice
         if isWarm {
-            let moved = Self.defaultInputDevice() != openDevice
+            // An unbound engine that happens to be on the wanted mic still has to be bound, or it
+            // would follow the system input to the headset.
+            let moved = (target?.id ?? Self.defaultInputDevice()) != openDevice || (target != nil) != boundToDevice
             guard isStalled || moved else { return }
-            log.notice("Mic needs reopening (engine running: \(self.engine.isRunning), default input changed: \(moved))")
+            log.notice("Mic needs reopening (engine running: \(self.engine.isRunning), input changed: \(moved))")
             rebuild()
             if isWarm { return }
         }
-        // A new engine opens whatever is the default input when its input node is first used.
-        let device = Self.defaultInputDevice()
+        if engineTouched, target != nil || engineBound { replaceEngine() }
+        // A new engine opens whatever is the default input when its input node is first used,
+        // unless it's bound to another device first.
         let input = engine.inputNode
+        engineTouched = true
+        var device = Self.defaultInputDevice()
+        var bound = false
+        if let target, let unit = input.audioUnit {
+            var id = target.id
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                              &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            if status == noErr {
+                device = target.id
+                bound = true
+                engineBound = true
+            } else {
+                log.error("Couldn't switch to \(target.name, privacy: .public) (\(status)); using the system input")
+            }
+        }
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             log.error("No usable input device")
@@ -129,9 +193,10 @@ final class AudioRecorder: @unchecked Sendable {
         }
         isWarm = true
         openDevice = device
+        boundToDevice = bound
         let name = device.map(Self.deviceName) ?? "unknown"
         let deviceRate = device.flatMap(Self.nominalSampleRate)
-        log.info("Mic open on \(name, privacy: .public): \(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) ch (device at \(deviceRate ?? 0) Hz)")
+        log.info("Mic open on \(name, privacy: .public)\(bound ? " (chosen)" : "", privacy: .public): \(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) ch (device at \(deviceRate ?? 0) Hz)")
     }
 
     /// Closes the mic and drops any buffered idle audio.
@@ -145,18 +210,25 @@ final class AudioRecorder: @unchecked Sendable {
     /// progress carries on with the new engine.
     func rebuild() {
         if isWarm { closeMic() }
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        engine = AVAudioEngine()
-        observeConfigurationChanges()
+        replaceEngine()
         if isRecording {
             do { try warmUp() } catch { log.error("Mic didn't reopen after rebuild") }
         }
+    }
+
+    private func replaceEngine() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        engine = AVAudioEngine()
+        engineTouched = false
+        engineBound = false
+        observeConfigurationChanges()
     }
 
     /// Starts a recording, opening the mic first if it isn't warm.
     /// - Parameter onBuffer: called on the audio thread with each converted buffer.
     func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) throws {
         guard !isRecording else { return }
+        avoidBinding = false
         try warmUp()
         lock.withLock {
             // Hand over the look-back first so the transcriber hears it before live audio. It
@@ -179,6 +251,11 @@ final class AudioRecorder: @unchecked Sendable {
         isRecording = false
         watchdog?.cancel()
         watchdog = nil
+        if avoidBinding {
+            // Give the chosen mic another chance next time.
+            avoidBinding = false
+            DispatchQueue.main.async { [weak self] in self?.reopenIfIdle() }
+        }
         let count = lock.withLock {
             capturing = false
             onBuffer = { _ in }
@@ -197,6 +274,19 @@ final class AudioRecorder: @unchecked Sendable {
         }
     }
 
+    /// Moves an open, idle mic back to the chosen device after a recording fell back to the
+    /// system input.
+    private func reopenIfIdle() {
+        guard isWarm, !isRecording, wantedDevice != nil, !boundToDevice else { return }
+        rebuild()
+        do { try warmUp() } catch { log.error("Mic didn't reopen on the chosen microphone") }
+    }
+
+    /// Seconds recorded so far.
+    private var recordedSeconds: Double {
+        Double(lock.withLock { frames }) / Self.sampleRate
+    }
+
     private var isStalled: Bool {
         let last = lock.withLock { lastBufferAt }
         return !engine.isRunning || ProcessInfo.processInfo.systemUptime - last > Self.stallSeconds
@@ -207,24 +297,35 @@ final class AudioRecorder: @unchecked Sendable {
         engine.stop()
         isWarm = false
         openDevice = nil
+        boundToDevice = false
         lock.withLock {
             preRoll.removeAll()
             preRollFrames = 0
         }
     }
 
-    /// Checks shortly after a recording starts that audio is arriving, and rebuilds the engine
-    /// if it isn't.
+    /// Checks every half second of a recording that audio is still arriving, and rebuilds the
+    /// engine when it isn't, so a mic that drops out partway through comes back. A bound mic that
+    /// goes silent is swapped for the system input.
     private func scheduleWatchdog(recoveriesLeft: Int) {
         watchdog?.cancel()
         let check = DispatchWorkItem { [weak self] in
-            guard let self, self.isRecording, self.isStalled else { return }
-            guard recoveriesLeft > 0 else {
-                self.log.error("Still no audio after rebuilding the engine")
-                self.onNoAudio()
+            guard let self, self.isRecording else { return }
+            guard self.isStalled else {
+                self.scheduleWatchdog(recoveriesLeft: recoveriesLeft)
                 return
             }
-            self.log.notice("No audio since the recording started; rebuilding the engine")
+            guard recoveriesLeft > 0 else {
+                self.log.error("Still no audio after rebuilding the engine")
+                self.onNoAudio(self.recordedSeconds)
+                return
+            }
+            if self.boundToDevice {
+                self.log.notice("The chosen mic went silent; switching to the system input")
+                self.avoidBinding = true
+            } else {
+                self.log.notice("No audio coming in; rebuilding the engine")
+            }
             self.rebuild()
             self.scheduleWatchdog(recoveriesLeft: recoveriesLeft - 1)
         }
@@ -262,8 +363,9 @@ final class AudioRecorder: @unchecked Sendable {
     private func applyDeviceChange(attempt: Int, reopen: Bool, force: Bool) {
         pendingDeviceChange = nil
         let reopen = reopen || isWarm
-        let current = Self.defaultInputDevice()
-        let sameDevice = isWarm && current != nil && current == openDevice
+        let wanted = wantedDevice
+        let current = wanted?.id ?? Self.defaultInputDevice()
+        let sameDevice = isWarm && current != nil && current == openDevice && (wanted != nil) == boundToDevice
         if sameDevice, engine.isRunning, !force {
             // Usually the echo of opening the mic ourselves. Nothing to do. (A Bluetooth mic can take
             // a moment to deliver its first buffer, so don't treat that as a stall here; a press
@@ -318,7 +420,22 @@ final class AudioRecorder: @unchecked Sendable {
         } else {
             log.error("Couldn't watch the default input device")
         }
+        // A chosen mic being plugged in or unplugged doesn't always move the default.
+        var devicesAddress = Self.deviceListAddress
+        let devicesListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, self.inputChoice != .system else { return }
+            self.handleDeviceChange()
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devicesAddress, .main,
+                                               devicesListener) == noErr {
+            deviceListListener = devicesListener
+        }
     }
+
+    private static let deviceListAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
 
     private static let defaultInputAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultInputDevice,

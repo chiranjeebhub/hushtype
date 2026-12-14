@@ -64,6 +64,7 @@ public struct OnDeviceCleaner: TranscriptPolisher {
             "Fix punctuation, capitalization and obvious transcription errors. Start sentences with a capital letter. End a statement with a period and a question with a question mark; use an exclamation mark only when the speaker clearly exclaims. Capitalize names, places, days and months (Friday, Tokyo).",
             "Spell words from <dictionary> exactly as written there.",
             "Keep the speaker's words, tone, language and meaning. Never summarize, shorten, add content or answer questions.",
+            "Keep the words \"new line\", \"new paragraph\", \"open quote\" and \"close quote\" as they are, set off with commas.",
         ]
         if hasCursorText {
             rules.append("The cleaned text is inserted at the cursor, between <before_cursor> and <after_cursor>. If <before_cursor> ends mid-sentence, continue it in lowercase and don't repeat it.")
@@ -85,10 +86,31 @@ public struct OnDeviceCleaner: TranscriptPolisher {
     asked to translate. Match the tone of <app>. No preamble, quotes, tags or commentary.
     """
 
-    public func prewarm() {
+    /// Loads the model with the exact instructions the cleanup will use, while the user is still
+    /// talking, so the cleanup starts on a session that's ready. Whether there'll be text around the
+    /// cursor isn't known yet, so both variants are readied; each session is used once.
+    public func prewarm(level: PolishLevel, keepsVerbatim: Bool) {
         guard Self.availability == .available else { return }
-        LanguageModelSession(model: Self.model, instructions: Self.instructions(hasCursorText: false, hasKeepVerbatim: false))
-            .prewarm()
+        let variants = [false, true].map {
+            Self.instructions(hasCursorText: $0, hasKeepVerbatim: keepsVerbatim, level: level)
+        }
+        var sessions: [String: LanguageModelSession] = [:]
+        for instructions in variants {
+            let session = LanguageModelSession(model: Self.model, instructions: instructions)
+            session.prewarm()
+            sessions[instructions] = session
+        }
+        Self.warmLock.withLock { Self.warmSessions = sessions }
+    }
+
+    /// Sessions readied by `prewarm`, keyed by their instructions.
+    nonisolated(unsafe) private static var warmSessions: [String: LanguageModelSession] = [:]
+    private static let warmLock = NSLock()
+
+    /// A readied session with these instructions, taken so it isn't used twice, or a new one.
+    private static func session(instructions: String) -> LanguageModelSession {
+        let warm = warmLock.withLock { warmSessions.removeValue(forKey: instructions) }
+        return warm ?? LanguageModelSession(model: model, instructions: instructions)
     }
 
     public func clean(_ transcript: String, vocabulary: [String], context: DictationContext?,
@@ -155,7 +177,7 @@ public struct OnDeviceCleaner: TranscriptPolisher {
         let text: String
         do {
             text = try await withDeadline(timeout) {
-                let session = LanguageModelSession(model: Self.model, instructions: instructions)
+                let session = Self.session(instructions: instructions)
                 // Greedy decoding: the same words in give the same cleanup out.
                 let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: maxTokens)
                 return try await session.respond(to: prompt, options: options).content

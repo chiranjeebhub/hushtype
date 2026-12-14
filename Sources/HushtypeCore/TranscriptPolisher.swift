@@ -69,8 +69,12 @@ public enum PolishLevel: String, CaseIterable, Codable, Identifiable, Sendable {
 public protocol TranscriptPolisher: Sendable {
     var engine: CleanupEngine { get }
 
-    /// Gets the engine ready ahead of the request (a TLS handshake, or loading the model).
-    func prewarm()
+    /// Gets the engine ready ahead of the request (a TLS handshake, or loading the model with the
+    /// instructions the cleanup will use). Called when the key goes down.
+    /// - Parameters:
+    ///   - level: the polish level the cleanup will run at.
+    ///   - keepsVerbatim: whether the cleanup will have phrases to keep word for word (snippets).
+    func prewarm(level: PolishLevel, keepsVerbatim: Bool)
 
     /// Cleans a transcript. Returns nil when the engine declines or returns nothing.
     func clean(_ transcript: String, vocabulary: [String], context: DictationContext?,
@@ -81,6 +85,10 @@ public protocol TranscriptPolisher: Sendable {
 }
 
 public extension TranscriptPolisher {
+    func prewarm() {
+        prewarm(level: .medium, keepsVerbatim: false)
+    }
+
     func clean(_ transcript: String, vocabulary: [String], context: DictationContext?,
                keepVerbatim: [String]) async throws -> TranscriptCleaner.Output? {
         try await clean(transcript, vocabulary: vocabulary, context: context, keepVerbatim: keepVerbatim, level: .medium)

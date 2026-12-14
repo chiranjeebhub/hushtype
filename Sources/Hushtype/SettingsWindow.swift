@@ -669,16 +669,21 @@ private struct DictationPane: View {
                 }
                 ToggleRow(title: "Sounds", subtitle: "A soft chime when listening starts and stops.",
                           symbol: "speaker.wave.2", isOn: $settings.soundsEnabled)
-                ToggleRow(title: "Lower other audio",
-                          subtitle: "Music and videos dip while you dictate, then come back.",
-                          symbol: "speaker.wave.1",
-                          info: "Only when another app is playing sound. If you change the volume while it's lowered, Hushtype leaves your setting alone.",
-                          isOn: $settings.lowerAudioWhileDictating)
+                SettingsRow(title: "Other audio while you dictate", subtitle: otherAudioSubtitle, symbol: "speaker.wave.1",
+                            info: "Hushtype only steps in when something is playing. Lower: if you change the volume while it's lowered, your setting stands. Pause: works with Spotify, Music and videos in your browser, and never pauses a call.") {
+                    Picker("Other audio", selection: $settings.otherAudio) {
+                        ForEach(OtherAudioMode.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
                 ToggleRow(title: "Paste where you started",
                           subtitle: "If another window pops up while you talk, the text still goes to the app you started in.",
                           symbol: "macwindow",
                           info: "Hushtype brings that app back to the front before pasting. If it can't, nothing is pasted, and ⌃⌘V pastes it wherever you are.",
                           isOn: $settings.pasteIntoStartApp)
+                MicrophoneRow(settings: settings)
                 ToggleRow(title: "Always-ready microphone",
                           subtitle: settings.alwaysReadyMic
                               ? "On: dictation starts instantly. macOS shows its orange mic dot the whole time."
@@ -695,6 +700,62 @@ private struct DictationPane: View {
         .onChange(of: settings.speechEngine) { controller.prepareSpeechModel() }
         .onChange(of: settings.streamEnglish) { controller.prepareSpeechModel() }
         .onChange(of: settings.alwaysReadyMic) { controller.applyMicMode() }
+        .onChange(of: settings.microphone) { controller.applyMicrophoneSetting() }
+    }
+
+    private var otherAudioSubtitle: String {
+        switch settings.otherAudio {
+        case .keep: return "Music and videos play on as usual."
+        case .lower: return "Music and videos dip while you talk, then come back."
+        case .pause: return "Music and videos pause while you talk, then play again."
+        }
+    }
+}
+
+/// Which microphone dictation records from. The list follows devices as they come and go.
+private struct MicrophoneRow: View {
+    @ObservedObject var settings: SettingsStore
+    @State private var devices: [InputDevices.Device] = []
+    @State private var summary = ""
+
+    private var subtitle: String {
+        switch settings.microphoneChoice {
+        case .automatic: return summary
+        case .system: return "Whatever is chosen in System Settings › Sound, AirPods included."
+        case .device(let uid):
+            if devices.contains(where: { $0.uid == uid }) {
+                return devices.first { $0.uid == uid }?.isBluetooth == true
+                    ? "Headset audio drops to call quality while you dictate."
+                    : "Always this microphone, whatever the system input is."
+            }
+            return "Not connected right now, so Automatic stands in."
+        }
+    }
+
+    var body: some View {
+        SettingsRow(title: "Microphone", subtitle: subtitle, symbol: "mic",
+                    info: "Recording from AirPods or another Bluetooth headset switches it to call mode: music turns to low-quality mono and the first word can be cut off. Automatic records from your Mac's own mic instead, so your headset keeps playing as it was.") {
+            Picker("Microphone", selection: $settings.microphone) {
+                Text("Automatic").tag("auto")
+                Text("System input").tag("system")
+                if !devices.isEmpty { Divider() }
+                ForEach(devices) { Text($0.name).tag($0.uid) }
+                if case .device(let uid) = settings.microphoneChoice, !devices.contains(where: { $0.uid == uid }) {
+                    Text("Not connected").tag(uid)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        .task {
+            // Cheap to read, and devices come and go (AirPods connecting) while the pane is open.
+            while !Task.isCancelled {
+                let found = InputDevices.all()
+                if found != devices { devices = found }
+                summary = InputDevices.automaticSummary()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 }
 
@@ -990,7 +1051,7 @@ private struct SpeedCard: View {
 
     var body: some View {
         Group {
-            if let stats = controller.latency, let last = controller.history.first(where: { $0.kind == .dictation }) {
+            if let stats = controller.latency, let last = controller.history.first(where: { $0.kind == .dictation && !$0.text.isEmpty }) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .bottom, spacing: 28) {
                         number(stats.median, "Typical, from letting go to text", primary: true)
@@ -1325,7 +1386,7 @@ private struct HistoryPane: View {
                     SectionLabel(day.title)
                     SettingsCard {
                         ForEach(day.items) { item in
-                            HistoryRow(item: item) { controller.copyToClipboard(item.text) }
+                            HistoryRow(item: item, controller: controller) { controller.copyToClipboard(item.text) }
                         }
                     }
                 }
@@ -1336,9 +1397,24 @@ private struct HistoryPane: View {
                 ToggleRow(title: "Keep history after quitting",
                           subtitle: "Saved only on this Mac. Press ⌃⌘V anywhere to paste your last dictation.",
                           symbol: "externaldrive", isOn: $settings.keepHistory)
+                SettingsRow(title: "Keep recordings",
+                            subtitle: settings.keepRecordingsDays == 0
+                                ? "Off. Only a dictation that couldn't be transcribed keeps its audio, for a day."
+                                : "So you can transcribe a dictation again with another engine or language.",
+                            symbol: "waveform",
+                            info: "Recordings stay on this Mac as small audio files and are never sent anywhere. Older ones are deleted automatically, and Clear deletes them all.") {
+                    Picker("Keep recordings", selection: $settings.keepRecordingsDays) {
+                        Text("Off").tag(0)
+                        Text("1 day").tag(1)
+                        Text("7 days").tag(7)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
             }
         }
         .onChange(of: settings.keepHistory) { controller.applyHistorySetting() }
+        .onChange(of: settings.keepRecordingsDays) { controller.applyRecordingsSetting() }
         .confirmationDialog("Clear all dictation history?", isPresented: $confirmClear) {
             Button("Clear History", role: .destructive) { controller.clearHistory() }
         }
@@ -1347,30 +1423,98 @@ private struct HistoryPane: View {
 
 private struct HistoryRow: View {
     let item: DictationResult
+    /// Given in History, where a row can be transcribed again; left out for the summary on Home.
+    var controller: DictationController? = nil
     let copy: () -> Void
     @State private var copied = false
     @State private var hovering = false
+
+    /// Languages offered for Apple's engine when transcribing again. Nil is the system language.
+    private static let appleLanguages: [(code: String?, name: String)] = [
+        (nil, "System language"), ("en", "English"), ("hi", "Hindi"), ("es", "Spanish"), ("fr", "French"),
+        ("de", "German"), ("pt", "Portuguese"), ("ja", "Japanese"), ("zh", "Chinese"),
+    ]
+
+    private var failed: Bool { item.text.isEmpty }
+    private var working: Bool { controller?.retranscribing.contains(item.id) ?? false }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             appBadge
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.text).lineLimit(3).textSelection(.enabled)
+                if failed {
+                    Text("Couldn't transcribe this one").foregroundStyle(.secondary)
+                    if let reason = item.fallbackReason {
+                        Text(reason).font(.caption).foregroundStyle(.tertiary).lineLimit(2)
+                    }
+                } else {
+                    Text(item.text).lineLimit(3).textSelection(.enabled)
+                }
                 Text(caption).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Button(copied ? "Copied" : "Copy") {
-                copy()
-                copied = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+            if working {
+                ProgressView().controlSize(.small)
+                    .help("Transcribing again…")
+            } else {
+                if !failed {
+                    Button(copied ? "Copied" : "Copy") {
+                        copy()
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                    }
+                    .controlSize(.small)
+                    .opacity(hovering || copied ? 1 : 0)
+                }
+                if let controller, hasMenu {
+                    moreMenu(controller)
+                        .opacity(hovering || failed ? 1 : 0)
+                }
             }
-            .controlSize(.small)
-            .opacity(hovering || copied ? 1 : 0)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+    }
+
+    private var hasMenu: Bool {
+        item.audioFile != nil || !(item.earlierTexts ?? []).isEmpty
+    }
+
+    private func moreMenu(_ controller: DictationController) -> some View {
+        Menu {
+            if item.audioFile != nil {
+                Section(failed ? "Try again" : "Transcribe again") {
+                    if ParakeetModel.isOnDisk {
+                        Button("With Parakeet") { controller.transcribeAgain(item.id, engine: .parakeet, language: nil) }
+                    }
+                    Menu("With Apple's engine") {
+                        ForEach(Self.appleLanguages, id: \.name) { language in
+                            Button(language.name) {
+                                controller.transcribeAgain(item.id, engine: .apple, language: language.code)
+                            }
+                        }
+                    }
+                }
+            }
+            if let earlier = item.earlierTexts, !earlier.isEmpty {
+                Section("Copy an earlier version") {
+                    ForEach(earlier, id: \.self) { text in
+                        Button(text.truncated(to: 60)) { controller.copyToClipboard(text) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: failed ? "arrow.clockwise" : "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(failed ? "Try again" : "More")
     }
 
     /// The app's initial on a colour picked from its name, or a wand for commands.
@@ -1396,7 +1540,13 @@ private struct HistoryRow: View {
         var parts: [String] = []
         if let app = item.appName { parts.append(app) }
         parts.append(item.date.formatted(.relative(presentation: .named)))
-        parts.append(item.kind == .command ? "command" : "\(item.timings.total.seconds) to text")
+        if let engine = item.engineName {
+            let language = item.language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
+            parts.append(language.map { "\(engine), \($0)" } ?? engine)
+        }
+        if !failed {
+            parts.append(item.kind == .command ? "command" : "\(item.timings.total.seconds) to text")
+        }
         return parts.joined(separator: " · ")
     }
 }

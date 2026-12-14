@@ -40,6 +40,23 @@ enum AppStyleRule: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+/// What happens to music and videos while the user dictates.
+enum OtherAudioMode: String, CaseIterable, Identifiable {
+    case keep
+    case lower
+    case pause
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .keep: return "Keep playing"
+        case .lower: return "Lower"
+        case .pause: return "Pause"
+        }
+    }
+}
+
 struct AppStyle: Codable, Identifiable, Equatable {
     var bundleID: String
     var name: String
@@ -83,10 +100,12 @@ final class SettingsStore: ObservableObject {
     @Published var keepHistory: Bool { didSet { defaults.set(keepHistory, forKey: "keepHistory") } }
     /// Double-tap the dictation key to keep listening without holding it.
     @Published var handsFree: Bool { didSet { defaults.set(handsFree, forKey: "handsFree") } }
-    /// Turn down music and videos while dictating.
-    @Published var lowerAudioWhileDictating: Bool {
-        didSet { defaults.set(lowerAudioWhileDictating, forKey: "lowerAudioWhileDictating") }
-    }
+    /// Lower or pause music and videos while dictating.
+    @Published var otherAudio: OtherAudioMode { didSet { defaults.set(otherAudio.rawValue, forKey: "otherAudio") } }
+    /// Which microphone to record from: "auto", "system", or a device UID.
+    @Published var microphone: String { didSet { defaults.set(microphone, forKey: "microphone") } }
+    /// How many days History keeps each dictation's recording, for "Transcribe again". 0 keeps none.
+    @Published var keepRecordingsDays: Int { didSet { defaults.set(keepRecordingsDays, forKey: "keepRecordingsDays") } }
     /// Paste into the app the dictation started in, even if another one came to the front.
     @Published var pasteIntoStartApp: Bool { didSet { defaults.set(pasteIntoStartApp, forKey: "pasteIntoStartApp") } }
     /// For English, use Parakeet's streaming model, which writes while you talk.
@@ -115,7 +134,11 @@ final class SettingsStore: ObservableObject {
         snippets = (defaults.data(forKey: "snippets")).flatMap { try? JSONDecoder().decode([Snippet].self, from: $0) } ?? []
         keepHistory = defaults.object(forKey: "keepHistory") as? Bool ?? true
         handsFree = defaults.object(forKey: "handsFree") as? Bool ?? true
-        lowerAudioWhileDictating = defaults.object(forKey: "lowerAudioWhileDictating") as? Bool ?? true
+        // Earlier versions had an on/off switch for lowering other audio.
+        let lowered = defaults.object(forKey: "lowerAudioWhileDictating") as? Bool ?? true
+        otherAudio = OtherAudioMode(rawValue: defaults.string(forKey: "otherAudio") ?? "") ?? (lowered ? .lower : .keep)
+        microphone = defaults.string(forKey: "microphone") ?? "auto"
+        keepRecordingsDays = defaults.integer(forKey: "keepRecordingsDays")
         pasteIntoStartApp = defaults.object(forKey: "pasteIntoStartApp") as? Bool ?? true
         streamEnglish = defaults.object(forKey: "streamEnglish") as? Bool ?? true
         iCloudSync = defaults.bool(forKey: "iCloudSync")
@@ -140,6 +163,8 @@ final class SettingsStore: ObservableObject {
     }
 
     var vocabulary: [String] { DictationPipeline.vocabulary(from: dictionaryText) }
+
+    var microphoneChoice: InputDevices.Choice { InputDevices.Choice(stored: microphone) }
 
     /// The rule for an app, or nil when Hushtype picks.
     func appStyle(for bundleID: String) -> AppStyle? {
