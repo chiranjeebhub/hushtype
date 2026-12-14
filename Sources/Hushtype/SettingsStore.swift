@@ -17,6 +17,37 @@ enum TriggerKey: String, CaseIterable, Identifiable {
     }
 }
 
+/// What Hushtype does in one app, picked by the user. Apps without one get Hushtype's own pick.
+enum AppStyleRule: String, CaseIterable, Codable, Identifiable {
+    case casual, formal, technical, neutral
+    /// Type exactly what was heard in this app, like a terminal.
+    case off
+
+    var id: String { rawValue }
+
+    var title: String { style?.title ?? "Don't polish" }
+
+    var style: WritingStyle? { WritingStyle(rawValue: rawValue) }
+
+    var detail: String {
+        switch self {
+        case .casual: return "Relaxed, like a chat. No sign-offs."
+        case .formal: return "Full sentences and careful punctuation."
+        case .technical: return "Code, commands and names kept exactly."
+        case .neutral: return "Standard written style."
+        case .off: return "Typed exactly as heard."
+        }
+    }
+}
+
+struct AppStyle: Codable, Identifiable, Equatable {
+    var bundleID: String
+    var name: String
+    var rule: AppStyleRule
+
+    var id: String { bundleID }
+}
+
 /// User preferences in UserDefaults; API keys live in the Keychain.
 @MainActor
 final class SettingsStore: ObservableObject {
@@ -25,6 +56,12 @@ final class SettingsStore: ObservableObject {
     @Published var triggerKey: TriggerKey { didSet { defaults.set(triggerKey.rawValue, forKey: "triggerKey") } }
     @Published var language: String { didSet { defaults.set(language, forKey: "language") } }
     @Published var cleanupEnabled: Bool { didSet { defaults.set(cleanupEnabled, forKey: "cleanupEnabled") } }
+    /// How much polishing changes, when it's on.
+    @Published var polishLevel: PolishLevel { didSet { defaults.set(polishLevel.rawValue, forKey: "polishLevel") } }
+    /// Styles the user picked for particular apps.
+    @Published var appStyles: [AppStyle] {
+        didSet { defaults.set(try? JSONEncoder().encode(appStyles), forKey: "appStyles") }
+    }
     /// Polish on this Mac with Apple Intelligence, or with Claude. Kept per Mac, since whether
     /// Apple Intelligence can run depends on the Mac.
     @Published var cleanupEngine: CleanupEngine { didSet { defaults.set(cleanupEngine.rawValue, forKey: "cleanupEngine") } }
@@ -56,10 +93,12 @@ final class SettingsStore: ObservableObject {
 
     init() {
         triggerKey = TriggerKey(rawValue: defaults.string(forKey: "triggerKey") ?? "") ?? .rightOption
-        language = defaults.string(forKey: "language") ?? "en"
+        language = defaults.string(forKey: "language") ?? "auto"
         cleanupEnabled = defaults.object(forKey: "cleanupEnabled") as? Bool ?? true
+        polishLevel = PolishLevel(rawValue: defaults.string(forKey: "polishLevel") ?? "") ?? .medium
+        appStyles = (defaults.data(forKey: "appStyles")).flatMap { try? JSONDecoder().decode([AppStyle].self, from: $0) } ?? []
         cleanupEngine = CleanupEngine(rawValue: defaults.string(forKey: "cleanupEngine") ?? "") ?? .claude
-        speechEngine = SpeechEngine(rawValue: defaults.string(forKey: "speechEngine") ?? "") ?? .apple
+        speechEngine = SpeechEngine(rawValue: defaults.string(forKey: "speechEngine") ?? "") ?? SpeechEngine.preferred
         dictionaryText = defaults.string(forKey: "dictionary") ?? ""
         soundsEnabled = defaults.object(forKey: "soundsEnabled") as? Bool ?? true
         alwaysReadyMic = defaults.bool(forKey: "alwaysReadyMic")
@@ -72,6 +111,16 @@ final class SettingsStore: ObservableObject {
         syncAPIKey = defaults.bool(forKey: "syncAPIKey")
         hasCompletedOnboarding = defaults.bool(forKey: "hasCompletedOnboarding")
         onboardingStep = defaults.integer(forKey: "onboardingStep")
+        if !defaults.bool(forKey: "migratedToAutoLanguage") {
+            // Parakeet picks out 25 languages on its own, so choosing one of them adds nothing.
+            // Hindi, Japanese and Chinese stay, since those go to Apple's engine.
+            if speechEngine == .parakeet, language != "auto", ParakeetModel.languages.contains(language) {
+                language = "auto"
+                // didSet doesn't run during init.
+                defaults.set(language, forKey: "language")
+            }
+            defaults.set(true, forKey: "migratedToAutoLanguage")
+        }
         if defaults.string(forKey: "cleanupEngine") == nil {
             // First run of a version with the choice: people who already use Claude keep it,
             // everyone else starts on-device when this Mac supports it.
@@ -80,6 +129,23 @@ final class SettingsStore: ObservableObject {
     }
 
     var vocabulary: [String] { DictationPipeline.vocabulary(from: dictionaryText) }
+
+    /// The rule for an app, or nil when Hushtype picks.
+    func appStyle(for bundleID: String) -> AppStyle? {
+        appStyles.first { $0.bundleID == bundleID }
+    }
+
+    func setAppStyle(_ rule: AppStyleRule, bundleID: String, name: String) {
+        if let index = appStyles.firstIndex(where: { $0.bundleID == bundleID }) {
+            appStyles[index].rule = rule
+        } else {
+            appStyles.append(AppStyle(bundleID: bundleID, name: name, rule: rule))
+        }
+    }
+
+    func removeAppStyle(bundleID: String) {
+        appStyles.removeAll { $0.bundleID == bundleID }
+    }
 
     /// Appends terms that aren't in the dictionary yet, one per line.
     func addToDictionary(_ terms: [String]) {

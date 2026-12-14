@@ -6,10 +6,11 @@ import os
 
 /// Which model turns speech into text. Polishing runs after either one.
 enum SpeechEngine: String, CaseIterable, Identifiable {
-    /// Apple's SpeechAnalyzer: built into macOS, transcribes while you talk.
+    /// Apple's SpeechAnalyzer: built into macOS. Stands in while Parakeet downloads and for
+    /// languages Parakeet doesn't know.
     case apple
-    /// NVIDIA Parakeet TDT v3 on the Neural Engine: a separate download, more accurate, and
-    /// transcribes the whole recording at once when you let go.
+    /// NVIDIA Parakeet TDT v3 on the Neural Engine: a one-time download, more accurate, and the
+    /// default wherever it can run.
     case parakeet
 
     var id: String { rawValue }
@@ -26,6 +27,15 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
         case .apple: return "Built into macOS. Nothing to download."
         case .parakeet: return "Higher accuracy. A one-time download."
         }
+    }
+
+    /// Parakeet needs Apple silicon's Neural Engine.
+    static var preferred: SpeechEngine {
+        #if arch(arm64)
+        return .parakeet
+        #else
+        return .apple
+        #endif
     }
 
     var symbol: String {
@@ -47,8 +57,11 @@ extension AppleSpeechTranscriber: LiveTranscription {}
 
 // MARK: - Parakeet model
 
-/// The Parakeet model on disk and in memory. Downloads on demand, loads once, and is shared by
-/// every dictation.
+/// The Parakeet model on disk and in memory. Downloads on demand, loads when it's needed, and
+/// lets go of its memory after a while unused.
+///
+/// Alongside it sits a small CTC model (Parakeet CTC 110M) that checks the transcript against the
+/// Dictionary: when a dictionary word fits the audio better than what was heard, it replaces it.
 @MainActor
 final class ParakeetModel: ObservableObject {
     static let shared = ParakeetModel()
@@ -73,14 +86,27 @@ final class ParakeetModel: ObservableObject {
     /// The v3 int8 download (FluidAudio 0.18), shown before and during the download. The real
     /// size is shown once it's on disk.
     nonisolated static let approximateDownloadBytes: Int64 = 483_000_000
+    /// Let go of the model's memory after this long without a dictation. It loads again in a second
+    /// or two when the key goes down, while you're already talking.
+    nonisolated static let idleUnload: Duration = .seconds(10 * 60)
+    /// The dictionary check considers at most this many words, newest last.
+    nonisolated static let maxBoostTerms = 400
 
     @Published private(set) var state: State = .notInstalled
-    /// Bytes on disk once installed.
+    /// Bytes on disk once installed, both models.
     @Published private(set) var installedBytes: Int64 = 0
+    /// Whether the model is in memory right now. It unloads itself when unused for a while.
+    @Published private(set) var isLoaded = false
+    /// Whether the dictionary check is ready.
+    @Published private(set) var dictionaryReady = false
 
     private let log = Logger(subsystem: "app.hushtype.Hushtype", category: "parakeet")
     private var loadTask: Task<AsrManager, Error>?
     private var manager: AsrManager?
+    private var ctcTask: Task<CtcModels?, Never>?
+    private var ctcModels: CtcModels?
+    private var boosting: (terms: [String], session: Task<VocabularyBoostingSession?, Never>)?
+    private var idleTask: Task<Void, Never>?
 
     private init() {
         refresh()
@@ -88,6 +114,10 @@ final class ParakeetModel: ObservableObject {
 
     nonisolated static var directory: URL {
         AsrModels.defaultCacheDirectory(for: version)
+    }
+
+    nonisolated static var ctcDirectory: URL {
+        CtcModels.defaultCacheDirectory(for: .ctc110m)
     }
 
     nonisolated static var isOnDisk: Bool {
@@ -112,10 +142,10 @@ final class ParakeetModel: ObservableObject {
     func refresh() {
         guard loadTask == nil, !isDownloading else { return }
         if Self.isOnDisk {
-            installedBytes = Self.size(of: Self.directory)
+            installedBytes = Self.size(of: Self.directory) + Self.size(of: Self.ctcDirectory)
             // A failed load keeps its message and Try Again until the user retries.
             if case .failed = state { return }
-            if manager == nil, state != .preparing { state = .ready }
+            if state != .preparing { state = .ready }
         } else {
             installedBytes = 0
             if case .failed = state { return }
@@ -134,7 +164,12 @@ final class ParakeetModel: ObservableObject {
         if let manager { return manager }
         if let loadTask { return try await loadTask.value }
 
-        state = Self.isOnDisk ? .preparing : .downloading(0)
+        // Loading again after an idle unload keeps showing Ready; only a first load shows progress.
+        if !Self.isOnDisk {
+            state = .downloading(0)
+        } else if state != .ready {
+            state = .preparing
+        }
         let task = Task<AsrManager, Error> { [log, weak self] in
             let started = Date()
             let models = try await AsrModels.downloadAndLoad(version: Self.version) { progress in
@@ -150,8 +185,11 @@ final class ParakeetModel: ObservableObject {
         do {
             let asr = try await task.value
             manager = asr
-            installedBytes = Self.size(of: Self.directory)
+            isLoaded = true
             state = .ready
+            installedBytes = Self.size(of: Self.directory) + Self.size(of: Self.ctcDirectory)
+            loadDictionaryModel()
+            scheduleUnload()
             return asr
         } catch {
             log.error("Parakeet failed to load: \(error.localizedDescription, privacy: .public)")
@@ -172,15 +210,113 @@ final class ParakeetModel: ObservableObject {
         install()
     }
 
-    /// The loaded model, or nil while it's still downloading or loading.
-    var loaded: AsrManager? { manager }
+    /// The model for one dictation: right away when it's loaded, otherwise loaded from disk while
+    /// the user talks. Nil when it isn't downloaded, so Apple's engine has to take this one.
+    func managerForDictation() -> (@Sendable () async throws -> AsrManager)? {
+        noteUse()
+        if let manager { return { manager } }
+        guard Self.isOnDisk else { return nil }
+        if case .failed = state { return nil }
+        return { try await ParakeetModel.shared.prepare() }
+    }
 
-    /// Deletes the model from disk and memory.
+    /// The dictionary check for these words, built once per word list and reused. Nil until the
+    /// small CTC model is ready, or when there are no words to check.
+    func dictionaryCheck(for terms: [String]) -> Task<VocabularyBoostingSession?, Never>? {
+        let usable = Array(terms.filter { $0.count >= 3 }.suffix(Self.maxBoostTerms))
+        guard !usable.isEmpty else { return nil }
+        guard let ctcModels else {
+            loadDictionaryModel()
+            return nil
+        }
+        if let boosting, boosting.terms == usable { return boosting.session }
+        let log = log
+        let task = Task<VocabularyBoostingSession?, Never>.detached(priority: .userInitiated) {
+            let vocabulary = CustomVocabularyContext(terms: usable.map { CustomVocabularyTerm(text: $0) })
+            do {
+                // Dictation is better served by leaving a correctly heard word alone than by a
+                // dictionary word that only sounds a bit like it.
+                return try await VocabularyBoostingSession(
+                    vocabulary: vocabulary, ctcModels: ctcModels,
+                    thresholds: .init(cbw: 0, minSimilarity: 0.7))
+            } catch {
+                log.error("Dictionary check unavailable: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+        }
+        boosting = (usable, task)
+        return task
+    }
+
+    /// Downloads (about 100 MB, once) and loads the model behind the dictionary check.
+    private func loadDictionaryModel() {
+        guard ctcModels == nil, ctcTask == nil, manager != nil || loadTask != nil else { return }
+        let log = log
+        let task = Task<CtcModels?, Never>.detached(priority: .utility) {
+            do {
+                return try await CtcModels.downloadAndLoad(variant: .ctc110m)
+            } catch {
+                log.error("Dictionary check model failed: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+        }
+        ctcTask = task
+        Task {
+            let models = await task.value
+            ctcTask = nil
+            // Removed or unloaded meanwhile.
+            guard manager != nil else { return }
+            ctcModels = models
+            dictionaryReady = models != nil
+            if models != nil { log.info("Dictionary check ready") }
+            installedBytes = Self.size(of: Self.directory) + Self.size(of: Self.ctcDirectory)
+        }
+    }
+
+    /// A dictation is starting: keep the model in memory a while longer.
+    private func noteUse() {
+        if manager != nil { scheduleUnload() }
+    }
+
+    private func scheduleUnload() {
+        idleTask?.cancel()
+        idleTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.idleUnload)
+            guard !Task.isCancelled else { return }
+            self?.unload()
+        }
+    }
+
+    /// Frees the model's memory. It stays on disk and loads again on the next dictation.
+    func unload() {
+        guard manager != nil, loadTask == nil else { return }
+        let old = manager
+        manager = nil
+        ctcModels = nil
+        boosting = nil
+        isLoaded = false
+        dictionaryReady = false
+        idleTask?.cancel()
+        Task { await old?.cleanup() }
+        log.info("Parakeet unloaded after being unused")
+    }
+
+    /// Deletes both models from disk and memory.
     func remove() {
         loadTask?.cancel()
         loadTask = nil
+        ctcTask?.cancel()
+        ctcTask = nil
+        idleTask?.cancel()
+        let old = manager
         manager = nil
+        ctcModels = nil
+        boosting = nil
+        isLoaded = false
+        dictionaryReady = false
+        Task { await old?.cleanup() }
         try? FileManager.default.removeItem(at: Self.directory)
+        try? FileManager.default.removeItem(at: Self.ctcDirectory)
         installedBytes = 0
         state = .notInstalled
     }
@@ -216,18 +352,43 @@ final class ParakeetModel: ObservableObject {
 
 // MARK: - Parakeet dictation
 
-/// One dictation on Parakeet. Audio is converted to 16 kHz mono as it arrives and transcribed in
-/// one pass at release, which on the Neural Engine takes a fraction of a second.
+/// One dictation on Parakeet. Audio is converted to 16 kHz mono as it arrives. While the key is
+/// held, the recording so far is transcribed again every half second or so for the live words in
+/// the pill; at release the whole recording is transcribed once more for the final text. Windows
+/// of audio already decoded for a preview are reused, so a long dictation only decodes its last
+/// stretch after release. The final text then goes through the dictionary check.
 final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
     private static let sampleRate = 16_000.0
+    private static let log = Logger(subsystem: "app.hushtype.Hushtype", category: "parakeet")
     private let audio: AsyncStream<AVAudioPCMBuffer>
     private let audioInput: AsyncStream<AVAudioPCMBuffer>.Continuation
-    private var work: Task<String, Error>!
+    private let samples = SampleStore()
+    private let reuse = BatchWindowReuseContext()
+    private let manager: Task<AsrManager, Error>
+    private let dictionaryCheck: Task<VocabularyBoostingSession?, Never>
+    private var collecting: Task<Void, Error>!
+    private var previews: Task<Void, Never>?
 
-    init(manager: AsrManager) {
+    /// - Parameters:
+    ///   - manager: the loaded model, or a load that finishes while the user talks.
+    ///   - dictionaryCheck: the dictionary check for this dictation, if there is one.
+    ///   - onPartial: the words so far, while the key is held. Called off the main thread.
+    init(manager: @escaping @Sendable () async throws -> AsrManager,
+         dictionaryCheck: @escaping @Sendable () async -> VocabularyBoostingSession?,
+         onPartial: (@Sendable (String) -> Void)? = nil) {
         (audio, audioInput) = AsyncStream.makeStream(of: AVAudioPCMBuffer.self)
+        self.manager = Task(priority: .userInitiated) { try await manager() }
+        self.dictionaryCheck = Task(priority: .userInitiated) { await dictionaryCheck() }
         let audio = self.audio
-        work = Task { try await Self.run(audio: audio, manager: manager) }
+        let samples = self.samples
+        collecting = Task { try await Self.collect(audio, into: samples) }
+        if let onPartial {
+            let manager = self.manager
+            let reuse = self.reuse
+            previews = Task(priority: .userInitiated) {
+                await Self.preview(samples: samples, manager: manager, reuse: reuse, onPartial: onPartial)
+            }
+        }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
@@ -236,21 +397,44 @@ final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
 
     func finish() async throws -> String {
         audioInput.finish()
-        return try await work.value
+        try await collecting.value
+        // An in-flight preview still finishes, so its decoded windows can be reused below.
+        previews?.cancel()
+        await previews?.value
+        var audio = samples.snapshot
+        guard !audio.isEmpty else { return "" }
+        let started = Date()
+        let asr = try await manager.value
+        Self.padToMinimum(&audio)
+        var decoderState = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
+        let result = try await asr.transcribe(audio, decoderState: &decoderState, reuse: reuse)
+        var text = result.text
+        let decoded = Date()
+        if let check = await dictionaryCheck.value, let timings = result.tokenTimings, !timings.isEmpty,
+           let output = await check.rescore(text: text, tokenTimings: timings, audioSamples: audio),
+           output.wasModified {
+            text = output.text
+            Self.log.info("Dictionary check made \(output.replacements.count) replacement(s): \(output.replacements.map { "\($0.originalWord)→\($0.replacementWord ?? "")" }.joined(separator: ", "), privacy: .private)")
+        }
+        let seconds = Double(audio.count) / Self.sampleRate
+        Self.log.info("Final pass: \(seconds, format: .fixed(precision: 1))s of audio decoded in \(decoded.timeIntervalSince(started), format: .fixed(precision: 2))s, dictionary check \(Date().timeIntervalSince(decoded), format: .fixed(precision: 2))s")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func cancel() {
         audioInput.finish()
-        work.cancel()
+        collecting.cancel()
+        previews?.cancel()
+        manager.cancel()
+        dictionaryCheck.cancel()
     }
 
-    private static func run(audio: AsyncStream<AVAudioPCMBuffer>, manager: AsrManager) async throws -> String {
+    /// Converts microphone buffers to 16 kHz mono as they arrive.
+    private static func collect(_ audio: AsyncStream<AVAudioPCMBuffer>, into samples: SampleStore) async throws {
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
                                          channels: 1, interleaved: false) else {
             throw HushtypeError.speechUnavailable("Parakeet couldn't set up its audio format.")
         }
-        var samples: [Float] = []
-        samples.reserveCapacity(Int(sampleRate) * 30)
         var converter: AVAudioConverter?
         for await buffer in audio {
             if Task.isCancelled { break }
@@ -259,17 +443,44 @@ final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
             }
             guard let converted = convert(buffer, to: format, with: converter),
                   let channel = converted.floatChannelData?[0] else { continue }
-            samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
+            samples.append(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
         }
         try Task.checkCancellation()
-        guard !samples.isEmpty else { return "" }
-        // The model wants at least a second; a short word gets quiet padding instead of an error.
-        if samples.count < Int(sampleRate) {
-            samples.append(contentsOf: repeatElement(0, count: Int(sampleRate) - samples.count))
+    }
+
+    /// Transcribes the recording so far whenever there's a little more of it, until cancelled.
+    private static func preview(samples: SampleStore, manager: Task<AsrManager, Error>,
+                                reuse: BatchWindowReuseContext,
+                                onPartial: @Sendable (String) -> Void) async {
+        guard let asr = try? await manager.value else { return }
+        var previewed = 0
+        var lastText = ""
+        while !Task.isCancelled {
+            let count = samples.count
+            // Long dictations preview less often: each pass covers more audio.
+            let interval: Duration = count > Int(sampleRate) * 60 ? .milliseconds(1200) : .milliseconds(450)
+            if count - previewed >= Int(sampleRate * 0.3) {
+                previewed = count
+                var audio = samples.snapshot
+                padToMinimum(&audio)
+                var decoderState = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
+                if let result = try? await asr.transcribe(audio, decoderState: &decoderState, reuse: reuse),
+                   !Task.isCancelled {
+                    let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if text != lastText {
+                        lastText = text
+                        onPartial(text)
+                    }
+                }
+            }
+            try? await Task.sleep(for: interval)
         }
-        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-        let result = try await manager.transcribe(samples, decoderState: &decoderState)
-        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The model wants at least a second; a short word gets quiet padding instead of an error.
+    private static func padToMinimum(_ audio: inout [Float]) {
+        let minimum = Int(sampleRate)
+        if audio.count < minimum { audio.append(contentsOf: repeatElement(0, count: minimum - audio.count)) }
     }
 
     private static func convert(_ buffer: AVAudioPCMBuffer, to format: AVAudioFormat,
@@ -293,4 +504,22 @@ final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
         }
         return error == nil ? output : nil
     }
+}
+
+/// The 16 kHz samples of one dictation, written by the audio side and read by the previews.
+private final class SampleStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Float] = []
+
+    init() {
+        samples.reserveCapacity(16_000 * 30)
+    }
+
+    func append(_ new: UnsafeBufferPointer<Float>) {
+        lock.withLock { samples.append(contentsOf: new) }
+    }
+
+    var count: Int { lock.withLock { samples.count } }
+
+    var snapshot: [Float] { lock.withLock { samples } }
 }

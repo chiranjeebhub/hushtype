@@ -62,9 +62,17 @@ public struct TranscriptCleaner: Sendable {
     /// Short phrases without fillers or corrections already come back clean from the on-device
     /// transcriber, so skipping Claude for them saves a network round trip.
     public static func needsPolish(_ transcript: String) -> Bool {
+        needsPolish(transcript, level: .medium)
+    }
+
+    /// Whether a transcript is worth polishing at `level`. High always polishes. Light only
+    /// polishes when there's a filler, a stumble or a correction to remove, since the transcriber
+    /// already punctuates. Medium also polishes anything longer than `shortPhraseWords` words.
+    public static func needsPolish(_ transcript: String, level: PolishLevel, shortPhraseWords: Int = 8) -> Bool {
+        if level == .high { return true }
         let words = transcript.lowercased()
             .split(whereSeparator: { !$0.isLetter && $0 != "'" })
-        if words.count > 8 { return true }
+        if level == .medium && words.count > shortPhraseWords { return true }
         if words.contains(where: { polishCues.contains(String($0)) }) { return true }
         // Repeated words ("the the") are a stumble.
         return zip(words, words.dropFirst()).contains { $0 == $1 }
@@ -90,10 +98,10 @@ public struct TranscriptCleaner: Sendable {
 
     /// Cleans a transcript. Returns nil when Claude declines or returns nothing.
     public func clean(_ transcript: String, vocabulary: [String], context: DictationContext? = nil,
-                      keepVerbatim: [String] = []) async throws -> Output? {
+                      keepVerbatim: [String] = [], level: PolishLevel = .medium) async throws -> Output? {
         guard !apiKey.isEmpty else { throw HushtypeError.missingAPIKey("Anthropic") }
         let request = try makeRequest(transcript: transcript, vocabulary: vocabulary, context: context,
-                                      keepVerbatim: keepVerbatim)
+                                      keepVerbatim: keepVerbatim, level: level)
         return try await streamWithDeadline(request)
     }
 
@@ -105,9 +113,9 @@ public struct TranscriptCleaner: Sendable {
     }
 
     func makeRequest(transcript: String, vocabulary: [String], context: DictationContext? = nil,
-                     keepVerbatim: [String] = []) throws -> URLRequest {
+                     keepVerbatim: [String] = [], level: PolishLevel = .medium) throws -> URLRequest {
         let content = Self.cleanupContent(transcript: transcript, vocabulary: vocabulary, context: context,
-                                          keepVerbatim: keepVerbatim)
+                                          keepVerbatim: keepVerbatim, level: level)
         // Roughly 4 characters per token; leave room for formatting, but stop a runaway reply.
         let maxTokens = min(4096, transcript.count / 2 + 256)
         return try request(system: Self.systemPrompt, content: content, maxTokens: maxTokens, timeout: 20)
@@ -120,9 +128,11 @@ public struct TranscriptCleaner: Sendable {
 
     /// The user message for a cleanup, shared by Claude and the on-device model.
     static func cleanupContent(transcript: String, vocabulary: [String], context: DictationContext?,
-                               keepVerbatim: [String]) -> String {
+                               keepVerbatim: [String], level: PolishLevel = .medium) -> String {
         let dictionary = vocabulary.isEmpty ? "(empty)" : vocabulary.joined(separator: "\n")
         var content = contextBlock(context)
+        // In the message, not the system prompt, so the cached system prompt is the same at every level.
+        if let guidance = level.guidance { content += "<level>\n\(guidance)\n</level>\n\n" }
         content += "<dictionary>\n\(dictionary)\n</dictionary>\n\n"
         if !keepVerbatim.isEmpty {
             content += "<keep_verbatim>\n\(keepVerbatim.joined(separator: "\n"))\n</keep_verbatim>\n\n"

@@ -39,6 +39,8 @@ final class DictationController: ObservableObject {
     @Published private(set) var isCommand = false
     /// A double-tap is keeping the mic open without the key held.
     @Published private(set) var isHandsFree = false
+    /// The words heard so far, shown in the pill while the key is held (Parakeet only).
+    @Published private(set) var partialText = ""
 
     private let settings: SettingsStore
     private let hotkey = HotkeyMonitor()
@@ -48,6 +50,10 @@ final class DictationController: ObservableObject {
     private var transcription: (any LiveTranscription)?
     /// Said once after a dictation when Parakeet was chosen but Apple's engine had to stand in.
     private var engineNotice: String?
+    /// Whether "Parakeet is still downloading" was said already; once is enough.
+    private var saidParakeetDownloading = false
+    /// Which recording the live words belong to, so a late preview can't land on the next one.
+    private var partialToken = UUID()
     /// The app and text around the cursor, read in the background when the key goes down.
     private var focusCapture: Task<(context: DictationContext, field: FocusedField?), Never>?
     private var errorDismissTask: Task<Void, Never>?
@@ -182,29 +188,48 @@ final class DictationController: ObservableObject {
                 try? await AppleSpeechModel.install(language: language)
             }
         }
-        if settings.speechEngine == .parakeet { ParakeetModel.shared.warmUp() }
+        guard settings.speechEngine == .parakeet else { return }
+        if ParakeetModel.isOnDisk {
+            ParakeetModel.shared.warmUp()
+        } else if settings.hasCompletedOnboarding, ParakeetModel.shared.state == .notInstalled {
+            // Parakeet is the default; Apple's engine covers dictation until the download is done.
+            ParakeetModel.shared.install()
+        }
     }
 
-    /// Parakeet when it's chosen, loaded and knows the language; Apple's engine otherwise.
+    /// Parakeet when it's chosen, downloaded and knows the language; Apple's engine otherwise.
+    /// Languages Parakeet doesn't know (Hindi, Japanese, Chinese) go to Apple's engine quietly.
     private func makeTranscription(nearbyTerms: @escaping @Sendable () async -> [String]) -> any LiveTranscription {
         engineNotice = nil
-        if settings.speechEngine == .parakeet {
+        partialToken = UUID()
+        if settings.speechEngine == .parakeet, ParakeetModel.supports(language: settings.transcriptionOptions.language) {
             let parakeet = ParakeetModel.shared
-            if !ParakeetModel.supports(language: settings.transcriptionOptions.language) {
-                engineNotice = "Parakeet doesn't know this language, so Apple's engine took this one."
-            } else if let manager = parakeet.loaded {
-                return ParakeetTranscriber(manager: manager)
-            } else {
-                switch parakeet.state {
-                case .downloading, .preparing:
-                    engineNotice = "Parakeet is still getting ready, so Apple's engine took this one."
-                default:
-                    engineNotice = "Parakeet isn't downloaded yet, so Apple's engine took this one. Get it in Settings › Dictation."
+            if let manager = parakeet.managerForDictation() {
+                let check = parakeet.dictionaryCheck(for: settings.vocabulary)
+                let token = partialToken
+                return ParakeetTranscriber(manager: manager, dictionaryCheck: { await check?.value }) { [weak self] text in
+                    Task { @MainActor in self?.showPartial(text, token: token) }
                 }
-                parakeet.warmUp()
+            }
+            switch parakeet.state {
+            case .downloading, .preparing:
+                if !saidParakeetDownloading {
+                    saidParakeetDownloading = true
+                    engineNotice = "Parakeet is still downloading, so Apple's engine took this one."
+                }
+            case .failed:
+                engineNotice = "Parakeet couldn't start, so Apple's engine took this one. See Settings › Dictation."
+            case .notInstalled, .ready:
+                engineNotice = "Parakeet is downloading now. Apple's engine takes over until it's ready."
+                parakeet.install()
             }
         }
         return AppleSpeechTranscriber(options: settings.transcriptionOptions, nearbyTerms: nearbyTerms)
+    }
+
+    private func showPartial(_ text: String, token: UUID) {
+        guard token == partialToken, phase == .recording || phase == .transcribing, !isCommand else { return }
+        partialText = text
     }
 
     func restartHotkey() {
@@ -297,6 +322,7 @@ final class DictationController: ObservableObject {
     private func switchToCommand() {
         guard phase == .recording, !isCommand else { return }
         isCommand = true
+        partialText = ""
         if settings.soundsEnabled { Chime.playStart() }
     }
 
@@ -322,15 +348,27 @@ final class DictationController: ObservableObject {
         let vocabulary = settings.vocabulary
         let useContext = settings.useContext
         let snippets = settings.snippets
+        let level = settings.polishLevel
+        let appStyles = settings.appStyles
+        // Parakeet punctuates and capitalizes well, so a clean sentence of a few more words can skip polishing.
+        let shortPhraseWords = session is ParakeetTranscriber ? 16 : 8
         // The controller lives for the whole app session, so capturing it strongly is fine.
         pipelineTask = Task {
             do {
                 let transcript = try await session.finish()
                 let transcribedAt = Date()
                 let captured = await capture?.value
-                let context = useContext ? captured?.context : nil
-                let pipeline = DictationPipeline(cleaner: cleaner, vocabulary: vocabulary, context: context,
-                                                 snippets: snippets)
+                var context = useContext ? captured?.context : nil
+                let rule = captured?.context.bundleID.flatMap { id in appStyles.first { $0.bundleID == id } }?.rule
+                if let style = rule?.style {
+                    // The user's pick for this app goes to the polisher even with context off;
+                    // without context, only the style is sent, not the app or its text.
+                    if context == nil { context = DictationContext() }
+                    context?.styleOverride = style
+                }
+                let pipeline = DictationPipeline(cleaner: rule == .off ? nil : cleaner, vocabulary: vocabulary,
+                                                 context: context, snippets: snippets, level: level,
+                                                 shortPhraseWords: shortPhraseWords)
                 let result = try await pipeline.polish(transcript, releasedAt: releasedAt,
                                                        transcribedAt: transcribedAt) {
                     // Only while still waiting: a fast reply can land before this hop runs, and
@@ -566,6 +604,7 @@ final class DictationController: ObservableObject {
         isCommand = false
         isHandsFree = false
         level = 0
+        partialText = ""
         overlay.hide()
     }
 

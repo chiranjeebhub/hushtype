@@ -50,10 +50,20 @@ private struct OverlayView: View {
                     Label("Command", systemImage: "wand.and.stars").labelStyle(.titleAndIcon)
                 }
                 LevelBars(level: controller.level)
+                if !controller.partialText.isEmpty {
+                    LiveWords(text: controller.partialText)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                }
                 if controller.isHandsFree {
                     Image(systemName: "lock.fill").foregroundStyle(.white.opacity(0.8))
-                    Text("Tap to finish · Esc to cancel").foregroundStyle(.white.opacity(0.8))
+                    Text(controller.partialText.isEmpty ? "Tap to finish · Esc to cancel" : "Tap to finish")
+                        .foregroundStyle(.white.opacity(0.8))
+                        .fixedSize()
                 }
+            case .transcribing where !controller.partialText.isEmpty && !controller.isCommand:
+                // The words stay put while the last of them are written out.
+                ProgressView().controlSize(.small)
+                LiveWords(text: controller.partialText)
             case .transcribing, .cleaning:
                 ProgressView().controlSize(.small)
                 Text(controller.isCommand ? "Working on it…"
@@ -73,7 +83,42 @@ private struct OverlayView: View {
         .padding(.horizontal, 16)
         .frame(height: 36)
         .background(Capsule().fill(Color.black.opacity(0.82)))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
+        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: controller.partialText.isEmpty)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The words heard so far, newest on the right. Once they're wider than the pill allows, the
+/// oldest slide out to the left under a soft fade.
+private struct LiveWords: View {
+    let text: String
+    private static let maxWidth: CGFloat = 440
+
+    private var label: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .regular))
+            .foregroundStyle(.white.opacity(0.94))
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            label
+            label
+                .frame(width: Self.maxWidth, alignment: .trailing)
+                .clipped()
+                .mask {
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 32)
+                        Color.black
+                    }
+                }
+        }
+        .frame(maxWidth: Self.maxWidth)
+        .animation(.easeOut(duration: 0.15), value: text)
     }
 }
 

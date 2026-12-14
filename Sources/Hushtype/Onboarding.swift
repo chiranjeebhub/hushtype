@@ -65,6 +65,7 @@ struct OnboardingView: View {
     @State private var modelStatus: AppleSpeechModel.Status?
     @State private var modelProgress = 0.0
     @State private var modelError: String?
+    @ObservedObject private var parakeet = ParakeetModel.shared
     @FocusState private var practiceFocused: Bool
 
     var body: some View {
@@ -235,36 +236,101 @@ struct OnboardingView: View {
         }
     }
 
+    private var usesParakeet: Bool { settings.speechEngine == .parakeet }
+
     private var speechModelStep: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("Download the voice model", "Hushtype turns speech into text right on this Mac with Apple's speech model. It downloads once and works offline after that.")
+            header(usesParakeet ? "Download the voice models" : "Download the voice model",
+                   usesParakeet
+                       ? "Hushtype turns speech into text right on this Mac. Parakeet is the accurate one, and Apple's model covers anything Parakeet doesn't. Both work offline after this."
+                       : "Hushtype turns speech into text right on this Mac with Apple's speech model. It downloads once and works offline after that.")
             Card {
-                HStack(alignment: modelStatus == .installed ? .center : .top, spacing: 14) {
-                    IconTile(symbol: modelStatus == .installed ? "checkmark" : "waveform",
-                             color: modelStatus == .installed ? .green : .purple, size: 34)
-                    VStack(alignment: .leading, spacing: 8) {
-                        switch modelStatus {
-                        case .installed:
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Voice model ready").font(.body.weight(.semibold))
-                                Text("\(languageName) · runs on this Mac, works offline")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
-                        case .unsupported:
-                            Text("This language isn't supported on-device yet. Pick another one in Settings › General.")
-                                .foregroundStyle(.orange)
-                        default:
-                            Text(modelError ?? "Downloading…").font(.body.weight(.semibold))
-                            ProgressView(value: modelProgress)
-                            if modelError != nil {
-                                Button("Try again") { installSpeechModel() }
-                            }
-                        }
+                VStack(spacing: 14) {
+                    if usesParakeet {
+                        parakeetRow
+                        Divider()
+                    }
+                    appleModelRow
+                }
+            }
+            if usesParakeet, modelStatus == .installed, parakeet.state != .ready {
+                Text("You can carry on. Parakeet keeps downloading in the background, and Apple's model fills in until it's done.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.top, 8)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: parakeet.state)
+        .onAppear {
+            installSpeechModel()
+            if usesParakeet && !parakeet.isInstalled { parakeet.install() }
+        }
+        .onChange(of: parakeet.state) { advanceWhenModelsReady() }
+    }
+
+    private var parakeetRow: some View {
+        HStack(alignment: parakeet.state == .ready ? .center : .top, spacing: 14) {
+            IconTile(symbol: parakeet.state == .ready ? "checkmark" : "waveform",
+                     color: parakeet.state == .ready ? .green : .purple, size: 34)
+            VStack(alignment: .leading, spacing: 8) {
+                switch parakeet.state {
+                case .ready:
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Parakeet ready").font(.body.weight(.semibold))
+                        Text("English and 24 other European languages, picked out automatically")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                case .downloading(let value):
+                    HStack {
+                        Text("Downloading Parakeet").font(.body.weight(.semibold))
+                        Spacer()
+                        Text("\(Int(value * 100))%").font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
+                    ProgressView(value: value)
+                    Text("About \(SpeechEngineSection.megabytes(ParakeetModel.approximateDownloadBytes)), once.")
+                        .font(.caption).foregroundStyle(.secondary)
+                case .preparing:
+                    Text("Getting Parakeet ready").font(.body.weight(.semibold))
+                    ProgressView().progressViewStyle(.linear)
+                    Text("Tuning it for this Mac's Neural Engine. Up to a minute.")
+                        .font(.caption).foregroundStyle(.secondary)
+                case .notInstalled:
+                    Text("Parakeet").font(.body.weight(.semibold))
+                    ProgressView(value: 0)
+                case .failed(let message):
+                    Text(message).font(.body.weight(.semibold)).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { parakeet.install() }
+                }
+            }
+        }
+    }
+
+    private var appleModelRow: some View {
+        HStack(alignment: modelStatus == .installed ? .center : .top, spacing: 14) {
+            IconTile(symbol: modelStatus == .installed ? "checkmark" : "apple.logo",
+                     color: modelStatus == .installed ? .green : .gray, size: 34)
+            VStack(alignment: .leading, spacing: 8) {
+                switch modelStatus {
+                case .installed:
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(usesParakeet ? "Apple's model ready" : "Voice model ready").font(.body.weight(.semibold))
+                        Text("\(languageName) · runs on this Mac, works offline")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                case .unsupported:
+                    Text("This language isn't supported on-device yet. Pick another one in Settings › Dictation.")
+                        .foregroundStyle(.orange)
+                default:
+                    Text(modelError ?? (usesParakeet ? "Downloading Apple's model…" : "Downloading…")).font(.body.weight(.semibold))
+                    ProgressView(value: modelProgress)
+                    if modelError != nil {
+                        Button("Try again") { installSpeechModel() }
                     }
                 }
             }
         }
-        .onAppear { installSpeechModel() }
     }
 
     private func installSpeechModel() {
@@ -284,12 +350,18 @@ struct OnboardingView: View {
                     return
                 }
             }
-            // Nothing to decide on this step, so move on by itself once a download finishes.
-            // (Coming back to it with Back shouldn't bounce you forward again.)
-            if downloading && modelStatus == .installed && step == .speechModel {
-                try? await Task.sleep(for: .seconds(1.2))
-                if step == .speechModel { go(to: .claude) }
-            }
+            if downloading { advanceWhenModelsReady() }
+        }
+    }
+
+    /// Nothing to decide on this step, so it moves on by itself once the downloads finish.
+    /// Coming back to it with Back shouldn't bounce you forward again, so this only runs right
+    /// after a download completes.
+    private func advanceWhenModelsReady() {
+        guard step == .speechModel, modelStatus == .installed, !usesParakeet || parakeet.state == .ready else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            if step == .speechModel { go(to: .claude) }
         }
     }
 

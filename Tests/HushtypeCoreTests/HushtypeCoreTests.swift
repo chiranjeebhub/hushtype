@@ -60,6 +60,14 @@ final class DictationContextTests: XCTestCase {
         XCTAssertEqual(WritingStyle.forApp(bundleID: nil), .neutral)
     }
 
+    func testUsersStyleWinsOverHushtypesPick() {
+        var context = DictationContext(bundleID: "com.tinyspeck.slackmacgap")
+        XCTAssertEqual(context.style, .casual)
+        context.styleOverride = .formal
+        XCTAssertEqual(context.style, .formal)
+        XCTAssertTrue(TranscriptCleaner.contextBlock(context).contains(WritingStyle.formal.guidance))
+    }
+
     func testNearbyTermsPicksNamesNotSentenceStarts() {
         let context = DictationContext(textBefore: "Hello team. Can Priyanka review the PR4 changes in HushtypeCore? The")
         let terms = context.nearbyTerms
@@ -137,6 +145,38 @@ final class DictationPipelineTests: XCTestCase {
         XCTAssertTrue(TranscriptCleaner.needsPolish("Meet at 5, no, 6."))
         XCTAssertTrue(TranscriptCleaner.needsPolish("I think the the build is broken."))
         XCTAssertTrue(TranscriptCleaner.needsPolish("This is a longer sentence that has more than eight words in it."))
+    }
+
+    func testNeedsPolishByLevel() {
+        let long = "This is a longer sentence that has more than eight words in it."
+        // Light only polishes when there's something to take out.
+        XCTAssertFalse(TranscriptCleaner.needsPolish(long, level: .light))
+        XCTAssertTrue(TranscriptCleaner.needsPolish("Um, " + long, level: .light))
+        // Medium skips short clean phrases, up to the limit it's given.
+        XCTAssertTrue(TranscriptCleaner.needsPolish(long, level: .medium))
+        XCTAssertFalse(TranscriptCleaner.needsPolish(long, level: .medium, shortPhraseWords: 16))
+        // High always polishes.
+        XCTAssertTrue(TranscriptCleaner.needsPolish("Sounds good.", level: .high))
+    }
+
+    func testLevelGoesInTheMessageNotTheSystemPrompt() {
+        let light = TranscriptCleaner.cleanupContent(transcript: "hi", vocabulary: [], context: nil, keepVerbatim: [],
+                                                     level: .light)
+        let medium = TranscriptCleaner.cleanupContent(transcript: "hi", vocabulary: [], context: nil, keepVerbatim: [],
+                                                      level: .medium)
+        XCTAssertTrue(light.contains("<level>"))
+        XCTAssertFalse(medium.contains("<level>"))
+        XCTAssertTrue(OnDeviceCleaner.instructions(hasCursorText: false, hasKeepVerbatim: false, level: .high)
+            .contains("Cleanup level: high"))
+    }
+
+    func testHighLevelPolishesShortPhrases() async throws {
+        // At high, even a short clean phrase goes to the polisher; an empty key makes that fail,
+        // which falls back to the raw text with a reason.
+        let pipeline = DictationPipeline(cleaner: TranscriptCleaner(apiKey: ""), vocabulary: [], level: .high)
+        let result = try await pipeline.polish("Sounds good, see you then.", releasedAt: Date())
+        XCTAssertEqual(result.text, "Sounds good, see you then.")
+        XCTAssertNotNil(result.fallbackReason)
     }
 
     func testVocabularySplitsLinesAndCommas() {
