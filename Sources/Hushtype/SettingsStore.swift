@@ -106,6 +106,9 @@ final class SettingsStore: ObservableObject {
     @Published var microphone: String { didSet { defaults.set(microphone, forKey: "microphone") } }
     /// How many days History keeps each dictation's recording, for "Transcribe again". 0 keeps none.
     @Published var keepRecordingsDays: Int { didSet { defaults.set(keepRecordingsDays, forKey: "keepRecordingsDays") } }
+    /// How many days meetings keep their audio, for "Transcribe again". 0 deletes it once the
+    /// transcript is written; -1 keeps it until the meeting is deleted.
+    @Published var meetingAudioDays: Int { didSet { defaults.set(meetingAudioDays, forKey: "meetingAudioDays") } }
     /// Paste into the app the dictation started in, even if another one came to the front.
     @Published var pasteIntoStartApp: Bool { didSet { defaults.set(pasteIntoStartApp, forKey: "pasteIntoStartApp") } }
     /// For English, use Parakeet's streaming model, which writes while you talk.
@@ -139,6 +142,7 @@ final class SettingsStore: ObservableObject {
         otherAudio = OtherAudioMode(rawValue: defaults.string(forKey: "otherAudio") ?? "") ?? (lowered ? .lower : .keep)
         microphone = defaults.string(forKey: "microphone") ?? "auto"
         keepRecordingsDays = defaults.integer(forKey: "keepRecordingsDays")
+        meetingAudioDays = defaults.object(forKey: "meetingAudioDays") as? Int ?? 30
         pasteIntoStartApp = defaults.object(forKey: "pasteIntoStartApp") as? Bool ?? true
         streamEnglish = defaults.object(forKey: "streamEnglish") as? Bool ?? true
         iCloudSync = defaults.bool(forKey: "iCloudSync")

@@ -1,0 +1,123 @@
+import XCTest
+@testable import HushtypeCore
+
+final class SpeechRegionTests: XCTestCase {
+    private let rate = 16_000
+
+    private func tone(_ seconds: Double, amplitude: Float = 0.2) -> [Float] {
+        (0..<Int(seconds * Double(rate))).map { amplitude * sin(Float($0) * 2 * .pi * 220 / Float(rate)) }
+    }
+
+    private func silence(_ seconds: Double) -> [Float] {
+        [Float](repeating: 0, count: Int(seconds * Double(rate)))
+    }
+
+    func testSplitsAtPauses() {
+        var finder = SpeechRegionFinder()
+        let audio = silence(1) + tone(2) + silence(1) + tone(1.5) + silence(1)
+        let regions = finder.consume(audio) + finder.flush()
+        XCTAssertEqual(regions.count, 2)
+        // The first stretch starts a little before the speech and ends a little after it.
+        let first = regions[0]
+        XCTAssertEqual(Double(first.lowerBound) / Double(rate), 0.75, accuracy: 0.05)
+        XCTAssertEqual(Double(first.upperBound) / Double(rate), 3.3, accuracy: 0.05)
+        XCTAssertEqual(Double(regions[1].lowerBound) / Double(rate), 3.75, accuracy: 0.05)
+    }
+
+    func testSameResultInSmallPieces() {
+        let audio = silence(0.5) + tone(2) + silence(1) + tone(1) + silence(0.2)
+        var whole = SpeechRegionFinder()
+        let expected = whole.consume(audio) + whole.flush()
+        var pieces = SpeechRegionFinder()
+        var regions: [Range<Int>] = []
+        var index = 0
+        while index < audio.count {
+            let end = min(audio.count, index + 1_234)
+            regions += pieces.consume(Array(audio[index..<end]))
+            index = end
+        }
+        regions += pieces.flush()
+        XCTAssertEqual(regions, expected)
+    }
+
+    func testIgnoresClicks() {
+        var finder = SpeechRegionFinder()
+        let regions = finder.consume(silence(1) + tone(0.1) + silence(2)) + finder.flush()
+        XCTAssertTrue(regions.isEmpty)
+    }
+
+    func testLongSpeechIsCut() {
+        var finder = SpeechRegionFinder()
+        let regions = finder.consume(tone(60)) + finder.flush()
+        XCTAssertGreaterThanOrEqual(regions.count, 3)
+        for region in regions {
+            XCTAssertLessThanOrEqual(Double(region.count) / Double(rate), SpeechRegionFinder.hardMaxSeconds + 0.6)
+        }
+        // Nothing is lost between stretches.
+        for (a, b) in zip(regions, regions.dropFirst()) {
+            XCTAssertLessThanOrEqual(b.lowerBound, a.upperBound)
+        }
+    }
+
+    func testCutterReturnsTheAudio() {
+        var cutter = SpeechRegionCutter()
+        let speech = tone(1.5)
+        var regions: [SpeechRegionCutter.Region] = []
+        for piece in [silence(3), speech, silence(3)] { regions += cutter.push(piece) }
+        regions += cutter.flush()
+        XCTAssertEqual(regions.count, 1)
+        let region = regions[0]
+        XCTAssertEqual(region.startSeconds, 2.75, accuracy: 0.05)
+        // The region's samples are the stream's samples at that position.
+        let offset = Int(3 * Double(rate)) - region.start
+        XCTAssertEqual(region.samples[offset + 100], speech[100], accuracy: 1e-6)
+    }
+}
+
+final class MeetingTranscriptTests: XCTestCase {
+    func testEchoFromSpeakersIsDropped() {
+        let them = MeetingSegment(speaker: .them, start: 10, end: 14, text: "Can everyone see my screen now?")
+        let echo = MeetingSegment(speaker: .me, start: 10.2, end: 14.1, text: "everyone see my screen now")
+        let reply = MeetingSegment(speaker: .me, start: 15, end: 16, text: "Yes, I can see it.")
+        let merged = MeetingTranscript.merged([echo, reply, them])
+        XCTAssertEqual(merged.map(\.text), [them.text, reply.text])
+    }
+
+    func testRealOverlapIsKept() {
+        let them = MeetingSegment(speaker: .them, start: 0, end: 4, text: "So the launch is on Friday")
+        let me = MeetingSegment(speaker: .me, start: 3, end: 5, text: "Wait, I thought it was Monday")
+        XCTAssertEqual(MeetingTranscript.merged([them, me]).count, 2)
+    }
+
+    func testTurnsJoinCloseLines() {
+        let segments = [
+            MeetingSegment(speaker: .me, start: 0, end: 2, text: "Hello"),
+            MeetingSegment(speaker: .me, start: 2.5, end: 4, text: "everyone."),
+            MeetingSegment(speaker: .them, start: 5, end: 6, text: "Hi!"),
+            MeetingSegment(speaker: .them, start: 20, end: 21, text: "Later point."),
+        ]
+        let turns = MeetingTranscript.turns(segments)
+        XCTAssertEqual(turns.map(\.text), ["Hello everyone.", "Hi!", "Later point."])
+    }
+
+    func testTimestampAndExport() {
+        XCTAssertEqual(MeetingTranscript.timestamp(65), "1:05")
+        XCTAssertEqual(MeetingTranscript.timestamp(3_725), "1:02:05")
+        let meeting = Meeting(title: "Design sync", duration: 125, status: .ready,
+                              segments: [MeetingSegment(speaker: .them, start: 61, end: 63, text: "Ship it.")],
+                              engineName: "Parakeet")
+        XCTAssertEqual(MeetingTranscript.plainText(meeting), "[1:01] Them: Ship it.")
+        let markdown = MeetingTranscript.markdown(meeting)
+        XCTAssertTrue(markdown.hasPrefix("# Design sync"))
+        XCTAssertTrue(markdown.contains("**Them** · 1:01"))
+        XCTAssertTrue(MeetingTranscript.assistantPrompt(meeting).contains("<transcript>\n[1:01] Them: Ship it.\n</transcript>"))
+    }
+
+    func testMeetingRoundTrips() throws {
+        let meeting = Meeting(title: "Standup", segments: [MeetingSegment(speaker: .me, start: 1, end: 2, text: "Done")],
+                              micFile: "me.caf", systemFile: "them.caf")
+        let decoded = try JSONDecoder().decode(Meeting.self, from: JSONEncoder().encode(meeting))
+        XCTAssertEqual(decoded, meeting)
+        XCTAssertEqual(decoded.wordCount, 1)
+    }
+}

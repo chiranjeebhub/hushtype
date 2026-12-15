@@ -13,11 +13,12 @@ struct HushtypeApp: App {
                         openSettings: appDelegate.showSettings,
                         openSetup: appDelegate.showOnboarding,
                         openHistory: appDelegate.showHistory,
+                        meetings: appDelegate.meetings,
                         updater: appDelegate.updater)
                 // Menus drop item icons unless asked to show them.
                 .labelStyle(.titleAndIcon)
         } label: {
-            MenuBarIcon(controller: appDelegate.controller)
+            MenuBarIcon(controller: appDelegate.controller, meetings: appDelegate.meetings)
         }
     }
 }
@@ -27,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let settings = SettingsStore()
     let updater = Updater()
     lazy var controller = DictationController(settings: settings)
+    /// Meeting recordings and their transcripts.
+    lazy var meetings = MeetingController(settings: settings)
     /// Live permission state for the menu, so "Finish Setting Up" disappears once everything is
     /// granted instead of reflecting whatever was true when the menu last redrew.
     let permissions = PermissionMonitor()
@@ -37,13 +40,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var deviceSync = DeviceSync(settings: settings)
     private lazy var onboardingWindow = OnboardingWindowController(settings: settings, controller: controller)
     private lazy var settingsWindow = SettingsWindowController(settings: settings, controller: controller,
-                                                                updater: updater, deviceSync: deviceSync) { [weak self] in
+                                                                updater: updater, deviceSync: deviceSync,
+                                                                meetings: meetings) { [weak self] in
         self?.showOnboarding()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = cloudSync
         _ = deviceSync
+        meetings.showMeetings = { [weak self] in self?.settingsWindow.show(tab: "Meetings") }
         watchWindowsForDockIcon()
         controller.start()
         permissions.start(every: 2)
@@ -101,9 +106,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct MenuBarIcon: View {
     @ObservedObject var controller: DictationController
+    @ObservedObject var meetings: MeetingController
 
     var body: some View {
-        Image(systemName: controller.phase.menuBarSymbol)
+        if meetings.isRecording && controller.phase == .idle {
+            Image(systemName: "record.circle")
+        } else {
+            Image(systemName: controller.phase.menuBarSymbol)
+        }
     }
 }
 
@@ -113,6 +123,7 @@ private struct MenuContent: View {
     let openSettings: @MainActor () -> Void
     let openSetup: @MainActor () -> Void
     let openHistory: @MainActor () -> Void
+    @ObservedObject var meetings: MeetingController
     let updater: Updater
 
     var body: some View {
@@ -141,6 +152,15 @@ private struct MenuContent: View {
                 Button("Show All…", systemImage: "list.bullet") { openHistory() }
             }
         }
+
+        Divider()
+        if meetings.isRecording {
+            Button("Stop Recording Meeting", systemImage: "stop.circle") { meetings.stop() }
+        } else {
+            Button("Record Meeting", systemImage: "record.circle") { meetings.start() }
+                .disabled(meetings.currentID != nil)
+        }
+        Button("Meetings…", systemImage: "person.2.wave.2") { meetings.showMeetings() }
 
         Divider()
         Button("Settings…", systemImage: "gearshape") { openSettings() }
