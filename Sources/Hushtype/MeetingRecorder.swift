@@ -683,6 +683,7 @@ final class MeetingController: ObservableObject {
                 progress((Double(index * 2) + fraction * 0.2) / steps)
             }
             let floor = SpeechLevelGate.threshold(for: levels)
+            let typical = floor.map { $0 + SpeechLevelGate.marginDB }
             var skipped = 0
             try await Self.forEachRegion(in: url) { region, fraction in
                 if let floor, SpeechLevelGate.level(region.samples) < floor {
@@ -693,8 +694,21 @@ final class MeetingController: ObservableObject {
                 used.insert(usedEngine.title)
                 let text = await Self.transcribe(region.samples, with: session)
                 if !text.isEmpty {
-                    segments += MeetingTranscript.sentences(text, start: region.startSeconds,
-                                                            end: region.endSeconds, speaker: speaker)
+                    let tokens = (session as? ParakeetTranscriber)?.tokenTimes ?? []
+                    var lines = MeetingTranscript.sentences(text, start: region.startSeconds, end: region.endSeconds,
+                                                            speaker: speaker, tokens: tokens)
+                    if let typical {
+                        // Each sentence's own loudness, to tell an original from a copy later.
+                        let rate = MeetingTrack.sampleRate
+                        for index in lines.indices {
+                            let lower = max(0, Int((lines[index].start - region.startSeconds) * rate))
+                            let upper = min(region.samples.count, Int((lines[index].end - region.startSeconds) * rate))
+                            if lower < upper {
+                                lines[index].level = SpeechLevelGate.level(Array(region.samples[lower..<upper])) - typical
+                            }
+                        }
+                    }
+                    segments += lines
                 }
                 progress((Double(index * 2) + 0.2 + fraction * 1.8) / steps)
             }
@@ -777,13 +791,14 @@ final class MeetingController: ObservableObject {
                 let next = self.queue.removeFirst()
                 let level = SpeechLevelGate.level(next.region.samples)
                 guard self.gates[next.speaker, default: SpeechLevelGate()].admit(level: level) else { continue }
+                let relative = self.gates[next.speaker]?.typicalLevel.map { level - $0 }
                 let (session, engine) = self.makeSession(engine: self.engine, language: nil)
                 let text = await Self.transcribe(next.region.samples, with: session)
                 guard !Task.isCancelled, self.currentID == id, self.isRecording else { break }
                 self.usedEngines.insert(engine.title)
                 if !text.isEmpty {
                     let segment = MeetingSegment(speaker: next.speaker, start: next.region.startSeconds,
-                                                 end: next.region.endSeconds, text: text)
+                                                 end: next.region.endSeconds, text: text, level: relative)
                     self.update(id) { meeting in
                         meeting.segments = MeetingTranscript.merged(meeting.segments + [segment])
                         meeting.engineName = self.usedEngines.sorted().joined(separator: " + ")

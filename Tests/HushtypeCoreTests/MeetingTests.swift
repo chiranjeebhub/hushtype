@@ -135,15 +135,25 @@ final class MeetingTranscriptTests: XCTestCase {
 
     func testLongStretchesAreCheckedSentenceBySentence() {
         // A long stretch on your mic holds your words and a sentence that leaked from the call.
-        let mine = MeetingTranscript.sentences("He has now started. Can you hear me? This is because of my mic.",
+        var mine = MeetingTranscript.sentences("He has now started. Can you hear me? This is because of my mic.",
                                                start: 3, end: 15, speaker: .me)
         XCTAssertEqual(mine.count, 3)
         XCTAssertEqual(mine[0].start, 3)
         XCTAssertEqual(mine[2].end, 15, accuracy: 0.001)
-        let call = MeetingSegment(speaker: .them, start: 10, end: 14, text: "This is because of my mic.")
+        for index in mine.indices { mine[index].level = index == 2 ? -14 : 0 }
+        let call = MeetingSegment(speaker: .them, start: 10, end: 14, text: "This is because of my mic.", level: 0)
         let merged = MeetingTranscript.merged(mine + [call])
         XCTAssertEqual(merged.filter { $0.speaker == .me }.map(\.text), ["He has now started.", "Can you hear me?"])
         XCTAssertTrue(merged.contains(call))
+    }
+
+    func testSentencesTakeTheirTimesFromTokens() {
+        let tokens: [(text: String, start: Double, end: Double)] = [
+            (" Hello", 0.2, 0.6), (" there.", 0.6, 1.0), (" Can", 2.0, 2.2), (" you", 2.2, 2.4), (" hear?", 2.4, 2.9),
+        ]
+        let lines = MeetingTranscript.sentences("Hello there. Can you hear?", start: 10, end: 13, speaker: .them, tokens: tokens)
+        XCTAssertEqual(lines.map(\.start), [10.2, 12.0])
+        XCTAssertEqual(lines.map(\.end), [11.0, 12.9])
     }
 
     func testDecimalsDontSplitSentences() {

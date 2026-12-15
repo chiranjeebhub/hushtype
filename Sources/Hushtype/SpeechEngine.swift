@@ -368,6 +368,8 @@ final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
     private let dictionaryCheck: Task<VocabularyBoostingSession?, Never>
     private var collecting: Task<Void, Error>!
     private var previews: Task<Void, Never>?
+    /// The final text's word pieces with their times from the start of the audio, after `finish`.
+    private(set) var tokenTimes: [(text: String, start: Double, end: Double)] = []
 
     /// - Parameters:
     ///   - manager: the loaded model, or a load that finishes while the user talks.
@@ -411,6 +413,9 @@ final class ParakeetTranscriber: LiveTranscription, @unchecked Sendable {
         var decoderState = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
         let result = try await asr.transcribe(audio, decoderState: &decoderState, reuse: reuse)
         var text = result.text
+        tokenTimes = (result.tokenTimings ?? []).map {
+            (text: $0.token.replacingOccurrences(of: "\u{2581}", with: " "), start: Double($0.startTime), end: Double($0.endTime))
+        }
         let decoded = Date()
         if let check = await dictionaryCheck.value, let timings = result.tokenTimings, !timings.isEmpty,
            let output = await check.rescore(text: text, tokenTimings: timings, audioSamples: audio),

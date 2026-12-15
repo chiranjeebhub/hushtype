@@ -22,13 +22,18 @@ public struct MeetingSegment: Codable, Identifiable, Hashable, Sendable {
     public var start: Double
     public var end: Double
     public var text: String
+    /// How loud this line was compared with its track's usual speaking level, in dB (0 is usual,
+    /// negative is quieter). Tells the original from a copy when both tracks heard the same words.
+    public var level: Float?
 
-    public init(id: UUID = UUID(), speaker: MeetingSpeaker, start: Double, end: Double, text: String) {
+    public init(id: UUID = UUID(), speaker: MeetingSpeaker, start: Double, end: Double, text: String,
+                level: Float? = nil) {
         self.id = id
         self.speaker = speaker
         self.start = start
         self.end = end
         self.text = text
+        self.level = level
     }
 }
 
@@ -307,17 +312,64 @@ public enum MeetingTranscript {
         let share = Double(repeated) / Double(words.count)
         // A garbled copy shares fewer words, so a lower share counts when there are enough of them.
         guard share >= 0.6 || (share >= 0.45 && repeated >= 5) else { return false }
+        // The copy is the quieter one for its track: a voice heard from across the room, or
+        // played by the speakers into the mic, is well below that track's own speaker.
+        let closest = nearby.max { overlap($0, line) < overlap($1, line) }
+        if let mine = line.level, let theirs = closest?.level, abs(mine - theirs) >= 4 {
+            return mine < theirs
+        }
         // Region starts are found in 30 ms frames, so within 0.15 s counts as a tie.
         let tie = abs(line.start - earliest) <= 0.15
         if tie { return tieGoesToOther }
         return line.start > earliest
     }
 
-    /// Splits a long stretch's text into sentences, each with its share of the stretch's time
-    /// (by length of text, which tracks speaking time closely enough). The pass after Stop
-    /// transcribes up to half a minute at once; as sentences, its lines can be checked for
-    /// copies one by one, so a repeated sentence goes without taking real ones with it.
-    public static func sentences(_ text: String, start: Double, end: Double, speaker: MeetingSpeaker) -> [MeetingSegment] {
+    private static func overlap(_ a: MeetingSegment, _ b: MeetingSegment) -> Double {
+        min(a.end, b.end) - max(a.start, b.start)
+    }
+
+    /// Splits a long stretch's text into sentences. The pass after Stop transcribes up to half a
+    /// minute at once; as sentences, its lines can be checked for copies one by one, so a repeated
+    /// sentence goes without taking real ones with it.
+    ///
+    /// `tokens` are the model's word pieces with their times in the stretch, when it gives them
+    /// (Parakeet does); each sentence then gets its real time. Otherwise it gets its share of the
+    /// stretch's time by length of text.
+    public static func sentences(_ text: String, start: Double, end: Double, speaker: MeetingSpeaker,
+                                 tokens: [(text: String, start: Double, end: Double)] = []) -> [MeetingSegment] {
+        let pieces = sentencePieces(text)
+        guard pieces.count > 1 else {
+            return [MeetingSegment(speaker: speaker, start: start, end: end, text: text)]
+        }
+        // Sentences by the model's own pieces, which end where a piece ends in . ? or !
+        var spans: [(start: Double, end: Double)] = []
+        var spanStart: Double?
+        for token in tokens {
+            if spanStart == nil { spanStart = token.start }
+            let trimmed = token.text.trimmingCharacters(in: .whitespaces)
+            if let last = trimmed.last, ".?!".contains(last) {
+                spans.append((spanStart ?? token.start, token.end))
+                spanStart = nil
+            }
+        }
+        if let spanStart, let last = tokens.last { spans.append((spanStart, last.end)) }
+        if spans.count == pieces.count {
+            return zip(pieces, spans).map { piece, span in
+                MeetingSegment(speaker: speaker, start: start + span.start, end: min(end, start + span.end), text: piece)
+            }
+        }
+        let total = Double(pieces.reduce(0) { $0 + $1.count })
+        var segments: [MeetingSegment] = []
+        var cursor = start
+        for piece in pieces {
+            let length = (end - start) * Double(piece.count) / total
+            segments.append(MeetingSegment(speaker: speaker, start: cursor, end: cursor + length, text: piece))
+            cursor += length
+        }
+        return segments
+    }
+
+    static func sentencePieces(_ text: String) -> [String] {
         var pieces: [String] = []
         var current = ""
         let characters = Array(text)
@@ -331,18 +383,7 @@ public enum MeetingTranscript {
         }
         let rest = current.trimmingCharacters(in: .whitespaces)
         if !rest.isEmpty { pieces.append(rest) }
-        let total = Double(pieces.reduce(0) { $0 + $1.count })
-        guard pieces.count > 1, total > 0 else {
-            return [MeetingSegment(speaker: speaker, start: start, end: end, text: text)]
-        }
-        var segments: [MeetingSegment] = []
-        var cursor = start
-        for piece in pieces {
-            let length = (end - start) * Double(piece.count) / total
-            segments.append(MeetingSegment(speaker: speaker, start: cursor, end: cursor + length, text: piece))
-            cursor += length
-        }
-        return segments
+        return pieces
     }
 
     static func words(_ text: String) -> [String] {
