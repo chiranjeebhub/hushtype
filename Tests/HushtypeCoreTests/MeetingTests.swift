@@ -128,8 +128,8 @@ final class MeetingTranscriptTests: XCTestCase {
 
     func testSameRoomCopyOnTheCallIsDropped() {
         // The other person sits beside you: their mic hears you, and the call plays it back later.
-        let mine = MeetingSegment(speaker: .me, start: 22.0, end: 27, text: "So now this should be recorded properly and it should be transcribed, right?")
-        let copy = MeetingSegment(speaker: .them, start: 22.4, end: 27.3, text: "So now uh this should be recorded probably and it should be transcribed.")
+        let mine = MeetingSegment(speaker: .me, start: 22.0, end: 27, text: "So now this should be recorded properly and it should be transcribed, right?", level: 0)
+        let copy = MeetingSegment(speaker: .them, start: 22.4, end: 27.3, text: "So now uh this should be recorded probably and it should be transcribed.", level: -12)
         XCTAssertEqual(MeetingTranscript.merged([mine, copy]).map(\.speaker), [.me])
     }
 
@@ -158,6 +158,13 @@ final class MeetingTranscriptTests: XCTestCase {
 
     func testDecimalsDontSplitSentences() {
         XCTAssertEqual(MeetingTranscript.sentences("Latency is 2.5 seconds now.", start: 0, end: 2, speaker: .me).count, 1)
+    }
+
+    func testNeighboursVoiceOnMyMicGoesToThem() {
+        // The other person beside you: your mic hears them first, but the call's copy stays.
+        let air = MeetingSegment(speaker: .me, start: 8.0, end: 10, text: "If I keep it here then it's better.")
+        let call = MeetingSegment(speaker: .them, start: 8.3, end: 10.2, text: "If I keep it here then it's better.")
+        XCTAssertEqual(MeetingTranscript.merged([air, call]).map(\.speaker), [.them])
     }
 
     func testPunctuationOnlyLinesAreDropped() {

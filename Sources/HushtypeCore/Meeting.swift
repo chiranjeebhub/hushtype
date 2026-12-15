@@ -279,19 +279,18 @@ public struct SpeechRegionFinder: Sendable {
 public enum MeetingTranscript {
     /// Both tracks in time order, with each sentence heard by both tracks kept once.
     ///
-    /// The same words land on both tracks in two cases: the Mac's speakers playing into its mic
-    /// (no headphones), and the other person sitting in the same room, so their mic hears you
-    /// and sends you back over the call. Either way, the copy starts later than the original:
-    /// speakers play before the mic hears them, and the call adds its delay to your own voice.
-    /// So of two overlapping lines that mostly say the same thing, the later one is dropped; on
-    /// a tie the call's line stays, as before.
+    /// The same words land on both tracks when the Mac's speakers play into its mic (no
+    /// headphones), or when the other person sits in the same room: your mic hears them through
+    /// the air, and their mic hears you and sends you back over the call. The copy is the quieter
+    /// one for its track, so when both lines know their loudness, the quieter goes. Otherwise the
+    /// call's line stays: the tap is the clean source of the other person's voice.
     public static func merged(_ segments: [MeetingSegment]) -> [MeetingSegment] {
         let me = segments.filter { $0.speaker == .me }
         let them = segments.filter { $0.speaker == .them }
         let kept = segments.filter { segment in
             switch segment.speaker {
-            case .me: return !isEcho(segment, of: them, tieGoesToOther: true)
-            case .them: return !isEcho(segment, of: me, tieGoesToOther: false)
+            case .me: return !isEcho(segment, of: them)
+            case .them: return !isEcho(segment, of: me)
             }
         }
         return kept
@@ -300,28 +299,22 @@ public enum MeetingTranscript {
             .sorted { $0.start == $1.start ? $0.speaker == .them : $0.start < $1.start }
     }
 
-    /// Whether `line` mostly repeats what the other track said at the same moment, and is the
-    /// later of the two.
-    static func isEcho(_ line: MeetingSegment, of others: [MeetingSegment], tieGoesToOther: Bool) -> Bool {
+    /// Whether `line` mostly repeats what the other track said at the same moment, and is the copy.
+    static func isEcho(_ line: MeetingSegment, of others: [MeetingSegment]) -> Bool {
         let words = Self.words(line.text)
         guard !words.isEmpty else { return false }
         let nearby = others.filter { $0.end + 1.5 >= line.start && $0.start - 1.5 <= line.end }
-        guard let earliest = nearby.map(\.start).min() else { return false }
+        guard !nearby.isEmpty else { return false }
         let heard = Set(nearby.flatMap { Self.words($0.text) })
         let repeated = words.filter(heard.contains).count
         let share = Double(repeated) / Double(words.count)
         // A garbled copy shares fewer words, so a lower share counts when there are enough of them.
         guard share >= 0.6 || (share >= 0.45 && repeated >= 5) else { return false }
-        // The copy is the quieter one for its track: a voice heard from across the room, or
-        // played by the speakers into the mic, is well below that track's own speaker.
         let closest = nearby.max { overlap($0, line) < overlap($1, line) }
         if let mine = line.level, let theirs = closest?.level, abs(mine - theirs) >= 4 {
             return mine < theirs
         }
-        // Region starts are found in 30 ms frames, so within 0.15 s counts as a tie.
-        let tie = abs(line.start - earliest) <= 0.15
-        if tie { return tieGoesToOther }
-        return line.start > earliest
+        return line.speaker == .me
     }
 
     private static func overlap(_ a: MeetingSegment, _ b: MeetingSegment) -> Double {
@@ -552,6 +545,29 @@ public struct SpeechLevelGate: Sendable {
         guard accepted.count >= Self.learnCount else { return nil }
         let sorted = accepted.sorted()
         return sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.75))]
+    }
+
+    /// A track's usual speaking level in dBFS, from the loudness of its 30 ms frames: the 80th
+    /// percentile, which sits in the main speaker's voice rather than in pauses or quiet asides.
+    public static func typicalLevel(ofFrames levels: [Float]) -> Float? {
+        guard levels.count >= 10 else { return nil }
+        let sorted = levels.sorted()
+        return sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.8))]
+    }
+
+    /// The loudness of each 30 ms frame of `samples`, in dBFS.
+    public static func frameLevels(_ samples: [Float]) -> [Float] {
+        let frame = 480
+        var levels: [Float] = []
+        levels.reserveCapacity(samples.count / frame)
+        var index = 0
+        while index + frame <= samples.count {
+            var sum: Float = 0
+            for i in index..<(index + frame) { sum += samples[i] * samples[i] }
+            levels.append(10 * log10(max(sum / Float(frame), 1e-12)))
+            index += frame
+        }
+        return levels
     }
 
     /// For a whole recording at once: the level below which a stretch is left out, from the

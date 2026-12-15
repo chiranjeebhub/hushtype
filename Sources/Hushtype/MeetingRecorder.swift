@@ -678,12 +678,15 @@ final class MeetingController: ObservableObject {
         let steps = Double(files.count * 2)
         for (index, (speaker, url)) in files.enumerated() {
             var levels: [Float] = []
+            var frames: [Float] = []
             try await Self.forEachRegion(in: url) { region, fraction in
                 levels.append(SpeechLevelGate.level(region.samples))
+                frames += SpeechLevelGate.frameLevels(region.samples)
                 progress((Double(index * 2) + fraction * 0.2) / steps)
             }
             let floor = SpeechLevelGate.threshold(for: levels)
-            let typical = floor.map { $0 + SpeechLevelGate.marginDB }
+            // Labelling each sentence's loudness works from any number of stretches.
+            let typical = SpeechLevelGate.typicalLevel(ofFrames: frames)
             var skipped = 0
             try await Self.forEachRegion(in: url) { region, fraction in
                 if let floor, SpeechLevelGate.level(region.samples) < floor {
