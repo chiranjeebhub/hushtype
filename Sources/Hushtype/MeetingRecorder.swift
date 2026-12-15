@@ -693,8 +693,8 @@ final class MeetingController: ObservableObject {
                 used.insert(usedEngine.title)
                 let text = await Self.transcribe(region.samples, with: session)
                 if !text.isEmpty {
-                    segments.append(MeetingSegment(speaker: speaker, start: region.startSeconds,
-                                                   end: region.endSeconds, text: text))
+                    segments += MeetingTranscript.sentences(text, start: region.startSeconds,
+                                                            end: region.endSeconds, speaker: speaker)
                 }
                 progress((Double(index * 2) + 0.2 + fraction * 1.8) / steps)
             }

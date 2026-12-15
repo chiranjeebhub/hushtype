@@ -133,6 +133,23 @@ final class MeetingTranscriptTests: XCTestCase {
         XCTAssertEqual(MeetingTranscript.merged([mine, copy]).map(\.speaker), [.me])
     }
 
+    func testLongStretchesAreCheckedSentenceBySentence() {
+        // A long stretch on your mic holds your words and a sentence that leaked from the call.
+        let mine = MeetingTranscript.sentences("He has now started. Can you hear me? This is because of my mic.",
+                                               start: 3, end: 15, speaker: .me)
+        XCTAssertEqual(mine.count, 3)
+        XCTAssertEqual(mine[0].start, 3)
+        XCTAssertEqual(mine[2].end, 15, accuracy: 0.001)
+        let call = MeetingSegment(speaker: .them, start: 10, end: 14, text: "This is because of my mic.")
+        let merged = MeetingTranscript.merged(mine + [call])
+        XCTAssertEqual(merged.filter { $0.speaker == .me }.map(\.text), ["He has now started.", "Can you hear me?"])
+        XCTAssertTrue(merged.contains(call))
+    }
+
+    func testDecimalsDontSplitSentences() {
+        XCTAssertEqual(MeetingTranscript.sentences("Latency is 2.5 seconds now.", start: 0, end: 2, speaker: .me).count, 1)
+    }
+
     func testPunctuationOnlyLinesAreDropped() {
         let lines = [MeetingSegment(speaker: .me, start: 0, end: 1, text: " ."),
                      MeetingSegment(speaker: .them, start: 2, end: 3, text: "?"),

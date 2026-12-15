@@ -313,6 +313,38 @@ public enum MeetingTranscript {
         return line.start > earliest
     }
 
+    /// Splits a long stretch's text into sentences, each with its share of the stretch's time
+    /// (by length of text, which tracks speaking time closely enough). The pass after Stop
+    /// transcribes up to half a minute at once; as sentences, its lines can be checked for
+    /// copies one by one, so a repeated sentence goes without taking real ones with it.
+    public static func sentences(_ text: String, start: Double, end: Double, speaker: MeetingSpeaker) -> [MeetingSegment] {
+        var pieces: [String] = []
+        var current = ""
+        let characters = Array(text)
+        for (index, character) in characters.enumerated() {
+            current.append(character)
+            let next = index + 1 < characters.count ? characters[index + 1] : " "
+            if ".?!".contains(character), next.isWhitespace {
+                pieces.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            }
+        }
+        let rest = current.trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty { pieces.append(rest) }
+        let total = Double(pieces.reduce(0) { $0 + $1.count })
+        guard pieces.count > 1, total > 0 else {
+            return [MeetingSegment(speaker: speaker, start: start, end: end, text: text)]
+        }
+        var segments: [MeetingSegment] = []
+        var cursor = start
+        for piece in pieces {
+            let length = (end - start) * Double(piece.count) / total
+            segments.append(MeetingSegment(speaker: speaker, start: cursor, end: cursor + length, text: piece))
+            cursor += length
+        }
+        return segments
+    }
+
     static func words(_ text: String) -> [String] {
         text.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
