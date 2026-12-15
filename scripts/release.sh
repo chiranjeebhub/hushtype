@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds a signed, notarized Hushtype release: dist/Hushtype-<version>.zip (for Sparkle),
-# dist/Hushtype-<version>.dmg (for people downloading it) and dist/appcast.xml.
+# Builds a signed, notarized Hushtype release: dist.noindex/Hushtype-<version>.zip (for Sparkle),
+# dist.noindex/Hushtype-<version>.dmg (for people downloading it) and dist.noindex/appcast.xml.
 #
 # Usage: scripts/release.sh <version> [build-number]
 #
@@ -38,15 +38,15 @@ notarize() {
 }
 
 HUSHTYPE_VERSION="$VERSION" HUSHTYPE_BUILD="$BUILD" scripts/build-app.sh release
-APP="dist/Hushtype.app"
-ZIP="dist/Hushtype-$VERSION.zip"
-DMG="dist/Hushtype-$VERSION.dmg"
+APP="dist.noindex/Hushtype.app"
+ZIP="dist.noindex/Hushtype-$VERSION.zip"
+DMG="dist.noindex/Hushtype-$VERSION.dmg"
 
 # Notarize the app and staple the ticket so it opens offline too.
-ditto -c -k --keepParent "$APP" dist/notarize.zip
-notarize dist/notarize.zip
+ditto -c -k --keepParent "$APP" dist.noindex/notarize.zip
+notarize dist.noindex/notarize.zip
 xcrun stapler staple "$APP"
-rm dist/notarize.zip
+rm dist.noindex/notarize.zip
 ditto -c -k --keepParent "$APP" "$ZIP"
 
 # A disk image with an Applications shortcut, for downloads from the website or GitHub.
@@ -71,7 +71,7 @@ else
   SIGNATURE="$("$SIGN_UPDATE" --account "${HUSHTYPE_SPARKLE_ACCOUNT:-hushtype}" "$ZIP")"
 fi
 URL="https://github.com/$REPO/releases/download/v$VERSION/Hushtype-$VERSION.zip"
-cat > dist/appcast.xml <<XML
+cat > dist.noindex/appcast.xml <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
@@ -90,4 +90,4 @@ cat > dist/appcast.xml <<XML
 XML
 
 echo "Release $VERSION ($BUILD) ready:"
-ls -lh "$ZIP" "$DMG" dist/appcast.xml
+ls -lh "$ZIP" "$DMG" dist.noindex/appcast.xml

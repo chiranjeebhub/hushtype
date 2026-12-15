@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds dist/Hushtype.app from the Swift package.
+# Builds dist.noindex/Hushtype.app from the Swift package.
 #
 # Usage: scripts/build-app.sh [debug|release]
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 
 CONFIG="${1:-release}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/dist/Hushtype.app"
+APP="$ROOT/dist.noindex/Hushtype.app"
 IDENTITY="${HUSHTYPE_SIGN_IDENTITY:--}"
 
 cd "$ROOT"

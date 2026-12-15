@@ -60,4 +60,4 @@ jobs:
         run: |
           VERSION="${{ inputs.version }}"
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Hushtype $VERSION" --generate-notes \
-            "dist/Hushtype-$VERSION.dmg" "dist/Hushtype-$VERSION.zip" dist/appcast.xml
+            "dist.noindex/Hushtype-$VERSION.dmg" "dist.noindex/Hushtype-$VERSION.zip" dist.noindex/appcast.xml
