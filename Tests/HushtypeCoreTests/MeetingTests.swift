@@ -100,6 +100,13 @@ final class MeetingTranscriptTests: XCTestCase {
         XCTAssertEqual(merged.map(\.text), [them.text, reply.text])
     }
 
+    func testSameRoomCopyOnTheCallIsDropped() {
+        // The other person sits beside you: their mic hears you, and the call plays it back later.
+        let mine = MeetingSegment(speaker: .me, start: 22.0, end: 27, text: "So now this should be recorded properly and it should be transcribed, right?")
+        let copy = MeetingSegment(speaker: .them, start: 22.4, end: 27.3, text: "So now uh this should be recorded probably and it should be transcribed.")
+        XCTAssertEqual(MeetingTranscript.merged([mine, copy]).map(\.speaker), [.me])
+    }
+
     func testPunctuationOnlyLinesAreDropped() {
         let lines = [MeetingSegment(speaker: .me, start: 0, end: 1, text: " ."),
                      MeetingSegment(speaker: .them, start: 2, end: 3, text: "?"),

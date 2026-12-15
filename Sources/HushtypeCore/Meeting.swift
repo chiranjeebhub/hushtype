@@ -247,14 +247,22 @@ public struct SpeechRegionFinder: Sendable {
 // MARK: - The transcript
 
 public enum MeetingTranscript {
-    /// Both tracks in time order. When the Mac's speakers are playing into the microphone (no
-    /// headphones), the other people's words show up on the microphone track too; a line from
-    /// the microphone that mostly repeats what the call said at the same moment is dropped.
+    /// Both tracks in time order, with each sentence heard by both tracks kept once.
+    ///
+    /// The same words land on both tracks in two cases: the Mac's speakers playing into its mic
+    /// (no headphones), and the other person sitting in the same room, so their mic hears you
+    /// and sends you back over the call. Either way, the copy starts later than the original:
+    /// speakers play before the mic hears them, and the call adds its delay to your own voice.
+    /// So of two overlapping lines that mostly say the same thing, the later one is dropped; on
+    /// a tie the call's line stays, as before.
     public static func merged(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        let me = segments.filter { $0.speaker == .me }
         let them = segments.filter { $0.speaker == .them }
         let kept = segments.filter { segment in
-            guard segment.speaker == .me else { return true }
-            return !isEcho(segment, of: them)
+            switch segment.speaker {
+            case .me: return !isEcho(segment, of: them, tieGoesToOther: true)
+            case .them: return !isEcho(segment, of: me, tieGoesToOther: false)
+            }
         }
         return kept
             // Apple's engine sometimes writes just "." or "?" for a cough or room noise.
@@ -262,14 +270,22 @@ public enum MeetingTranscript {
             .sorted { $0.start == $1.start ? $0.speaker == .them : $0.start < $1.start }
     }
 
-    static func isEcho(_ mine: MeetingSegment, of theirs: [MeetingSegment]) -> Bool {
-        let words = Self.words(mine.text)
+    /// Whether `line` mostly repeats what the other track said at the same moment, and is the
+    /// later of the two.
+    static func isEcho(_ line: MeetingSegment, of others: [MeetingSegment], tieGoesToOther: Bool) -> Bool {
+        let words = Self.words(line.text)
         guard !words.isEmpty else { return false }
-        let nearby = theirs.filter { $0.end + 1.5 >= mine.start && $0.start - 1.5 <= mine.end }
-        guard !nearby.isEmpty else { return false }
+        let nearby = others.filter { $0.end + 1.5 >= line.start && $0.start - 1.5 <= line.end }
+        guard let earliest = nearby.map(\.start).min() else { return false }
         let heard = Set(nearby.flatMap { Self.words($0.text) })
         let repeated = words.filter(heard.contains).count
-        return Double(repeated) / Double(words.count) >= 0.6
+        let share = Double(repeated) / Double(words.count)
+        // A garbled copy shares fewer words, so a lower share counts when there are enough of them.
+        guard share >= 0.6 || (share >= 0.45 && repeated >= 5) else { return false }
+        // Region starts are found in 30 ms frames, so within 0.15 s counts as a tie.
+        let tie = abs(line.start - earliest) <= 0.15
+        if tie { return tieGoesToOther }
+        return line.start > earliest
     }
 
     static func words(_ text: String) -> [String] {
