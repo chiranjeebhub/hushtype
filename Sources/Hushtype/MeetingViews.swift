@@ -127,13 +127,16 @@ private struct MeetingPill: View {
                     Button("Stop and Discard Recording", role: .destructive) { controller.discard() }
                 }
             }
-        case .finishing(_, let remaining):
-            ProgressView().controlSize(.small).tint(.white)
+        case .finishing(_, let progress):
+            ProgressView(value: max(0.02, progress))
+                .progressViewStyle(.circular)
+                .controlSize(.small)
+                .tint(.white)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Finishing the transcript…")
-                if remaining > 1 {
-                    Text("\(remaining) bits left").font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.6))
-                }
+                Text("Polishing the transcript…")
+                Text("\(Int(progress * 100))%")
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.6))
             }
             .padding(.trailing, 8)
         case .done(let id):
@@ -344,7 +347,7 @@ struct MeetingsPane: View {
                                 ? "Deleted once the transcript is written. Transcripts stay until you delete them."
                                 : "So you can transcribe a meeting again or listen back. Transcripts stay until you delete them.",
                             symbol: "waveform",
-                            info: "Meeting audio is kept at full quality, about 115 MB an hour for each side, and stays on this Mac. Nothing is uploaded: the transcript is made on this Mac too.") {
+                            info: "Meeting audio is kept at full quality, about 230 MB an hour for each side, and stays on this Mac. Nothing is uploaded: the transcript is made on this Mac too.") {
                     Picker("Keep meeting audio", selection: $settings.meetingAudioDays) {
                         Text("Don't keep").tag(0)
                         Text("7 days").tag(7)
@@ -408,7 +411,7 @@ private struct RecordHero: View {
                         .underline()
                 } else if case .finishing = meetings.phase {
                     Text("Finishing the transcript…").font(.system(size: 17, weight: .semibold))
-                    Text("Just a few seconds.").font(.callout).foregroundStyle(.white.opacity(0.75))
+                    Text("Going over the whole recording once more for the best accuracy.").font(.callout).foregroundStyle(.white.opacity(0.75))
                 } else {
                     Text("Record a meeting").font(.system(size: 17, weight: .semibold))
                     Text("Your mic and the call's sound, from any app. Transcribed on this Mac as you go, so it's ready when you stop.")

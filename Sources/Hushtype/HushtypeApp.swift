@@ -76,6 +76,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.meetings.stop()
             }
         }
+        // `open Hushtype.app --args -HushtypeTranscribeLatestMeeting YES` transcribes the newest meeting
+        // again from its audio, to compare passes from the command line.
+        if UserDefaults.standard.bool(forKey: "HushtypeTranscribeLatestMeeting"),
+           let latest = meetings.meetings.first(where: \.hasAudio) {
+            meetings.transcribeAgain(latest.id, engine: settings.speechEngine, language: nil)
+        }
         // `open Hushtype.app --args -HushtypeOpenSettings Claude` jumps straight to a Settings tab.
         if let tab = UserDefaults.standard.string(forKey: "HushtypeOpenSettings") {
             settingsWindow.show(tab: tab)

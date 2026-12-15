@@ -163,12 +163,14 @@ final class MeetingTrack: @unchecked Sendable {
         writeQueue = DispatchQueue(label: "app.hushtype.meeting.\(speaker.rawValue)", qos: .utility)
         if let fileURL {
             let settings: [String: Any] = [
-                // Uncompressed 16-bit, so transcribing again hears exactly what the live pass heard.
+                // Uncompressed 32-bit float, so the pass after Stop hears exactly what the live pass
+                // heard. Calls can play louder than full scale (an app's sound is tapped before the
+                // volume control), which 16-bit would clip.
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: Self.sampleRate,
                 AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
                 AVLinearPCMIsBigEndianKey: false,
             ]
             do {
@@ -300,6 +302,20 @@ final class MeetingMicrophone {
     var onBuffer: (AVAudioPCMBuffer) -> Void = { _ in }
     /// The name of the mic in use, for the meeting's details.
     private(set) var deviceName: String?
+    /// The Mac's mic is standing in for a Bluetooth headset that nothing else was using.
+    private var usingHeadsetAvoidance = false
+
+    /// Whether another app (a call) is already recording from the system's input device.
+    static func defaultInputIsInUse() -> Bool {
+        guard let device = InputDevices.systemDefault() else { return false }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) == noErr else { return false }
+        return running != 0
+    }
 
     init(choice: InputDevices.Choice) {
         self.choice = choice
@@ -327,6 +343,11 @@ final class MeetingMicrophone {
         watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.reopenPending else { return }
+                if self.usingHeadsetAvoidance, Self.defaultInputIsInUse() {
+                    self.log.info("A call started using the headset mic; recording from it instead")
+                    self.reopen()
+                    return
+                }
                 let quiet = ProcessInfo.processInfo.systemUptime - self.lastBuffer.withLock { $0 }
                 guard quiet > 2 else { return }
                 self.log.error("Meeting mic stopped delivering audio for \(Int(quiet))s; reopening")
@@ -356,7 +377,14 @@ final class MeetingMicrophone {
         deviceName = InputDevices.all().first { $0.id == InputDevices.systemDefault() }?.name
         // A new engine opens the default input when its input node is first used, unless it's
         // bound to another device before it starts.
-        if let target = InputDevices.resolve(choice), let unit = input.audioUnit {
+        var target = InputDevices.resolve(choice)
+        if target != nil, choice == .automatic, Self.defaultInputIsInUse() {
+            // The call already has the headset's mic in call mode, so nothing is gained by
+            // avoiding it, and it's the mic right at your mouth.
+            target = nil
+        }
+        usingHeadsetAvoidance = target != nil && choice == .automatic
+        if let target, let unit = input.audioUnit {
             var id = target.id
             let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                               &id, UInt32(MemoryLayout<AudioDeviceID>.size))
@@ -408,7 +436,8 @@ final class MeetingController: ObservableObject {
         case idle
         case recording(id: UUID, startedAt: Date)
         /// Recording ended; the last stretches of speech are being written out.
-        case finishing(id: UUID, remaining: Int)
+        /// Recording ended; the whole recording is being transcribed once more, 0...1 done.
+        case finishing(id: UUID, progress: Double)
         /// Shown in the pill for a few seconds after a meeting is done.
         case done(id: UUID)
         case failed(String)
@@ -443,6 +472,8 @@ final class MeetingController: ObservableObject {
     private var tap: SystemAudioTap?
     private var cutters: [MeetingSpeaker: SpeechRegionCutter] = [:]
     private var queue: [(speaker: MeetingSpeaker, region: SpeechRegionCutter.Region)] = []
+    private var gates: [MeetingSpeaker: SpeechLevelGate] = [:]
+    private var finalTask: Task<Void, Never>?
     private var worker: Task<Void, Never>?
     private var pump: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
@@ -546,6 +577,7 @@ final class MeetingController: ObservableObject {
         self.microphone = microphone
         self.tap = tap
         cutters = [.me: SpeechRegionCutter(), .them: SpeechRegionCutter()]
+        gates = [.me: SpeechLevelGate(), .them: SpeechLevelGate()]
         queue = []
         usedEngines = []
         engine = settings.speechEngine
@@ -576,19 +608,16 @@ final class MeetingController: ObservableObject {
         micLevel = 0
         systemLevel = 0
         let duration = Date().timeIntervalSince(startedAt)
-        // Whatever arrived last, then the stretch each side was in the middle of.
-        drainTracks()
-        for speaker in MeetingSpeaker.allCases {
-            if var cutter = cutters[speaker] {
-                for region in cutter.flush() { queue.append((speaker, region)) }
-                cutters[speaker] = cutter
-            }
-        }
+        // The pass over the whole recording covers everything, so live stretches still waiting
+        // are dropped.
+        worker?.cancel()
+        worker = nil
+        queue = []
+        cutters = [:]
         let systemSilent = systemTrack.map { !$0.hasHeardSound } ?? true
         let tracks = [micTrack, systemTrack].compactMap { $0 }
         micTrack = nil
         systemTrack = nil
-        Task.detached { tracks.forEach { $0.close() } }
 
         update(id) { meeting in
             meeting.duration = duration
@@ -599,15 +628,107 @@ final class MeetingController: ObservableObject {
                     : "Nothing was playing on the Mac, so only your microphone has words."
             }
         }
-        phase = .finishing(id: id, remaining: queue.count)
-        ensureWorker()
+        phase = .finishing(id: id, progress: 0)
         log.info("Meeting recording stopped after \(Int(duration))s")
+        finalTask = Task { [weak self] in
+            await Task.detached { tracks.forEach { $0.close() } }.value
+            await self?.finalPass(id)
+        }
+    }
+
+    /// Like Hex, once the meeting ends each track is transcribed again in long stretches, which
+    /// gives the model far more context than the live pass had; the result replaces the live
+    /// transcript.
+    private func finalPass(_ id: UUID) async {
+        guard let meeting = meeting(id) else { return }
+        do {
+            let result = try await pass(Self.files(of: meeting), engine: engine, language: nil) { [weak self] fraction in
+                guard let self, case .finishing(let current, _) = self.phase, current == id else { return }
+                self.phase = .finishing(id: id, progress: fraction)
+            }
+            guard !Task.isCancelled else { return }
+            update(id, save: true) { meeting in
+                if !result.segments.isEmpty || meeting.segments.isEmpty {
+                    meeting.segments = MeetingTranscript.merged(result.segments)
+                }
+                if !result.used.isEmpty { meeting.engineName = result.used.sorted().joined(separator: " + ") }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            log.error("Final pass failed, keeping the live transcript: \(error.localizedDescription, privacy: .public)")
+        }
+        finish(id)
+    }
+
+    private static func files(of meeting: Meeting) -> [(MeetingSpeaker, URL)] {
+        [
+            meeting.micFile.flatMap { MeetingStore.file($0, of: meeting.id) }.map { (.me, $0) },
+            meeting.systemFile.flatMap { MeetingStore.file($0, of: meeting.id) }.map { (.them, $0) },
+        ].compactMap { $0 }
+    }
+
+    /// Transcribes saved tracks in long stretches. First a quick read of each track learns its
+    /// usual speaking level, so stretches far quieter than that (someone across the room, your
+    /// voice leaking into the call from a mic beside you) are left out.
+    private func pass(_ files: [(MeetingSpeaker, URL)], engine: SpeechEngine, language: String?,
+                      progress: (Double) -> Void) async throws -> (segments: [MeetingSegment], used: Set<String>) {
+        var segments: [MeetingSegment] = []
+        var used: Set<String> = []
+        let steps = Double(files.count * 2)
+        for (index, (speaker, url)) in files.enumerated() {
+            var levels: [Float] = []
+            try await Self.forEachRegion(in: url) { region, fraction in
+                levels.append(SpeechLevelGate.level(region.samples))
+                progress((Double(index * 2) + fraction * 0.2) / steps)
+            }
+            let floor = SpeechLevelGate.threshold(for: levels)
+            var skipped = 0
+            try await Self.forEachRegion(in: url) { region, fraction in
+                if let floor, SpeechLevelGate.level(region.samples) < floor {
+                    skipped += 1
+                    return
+                }
+                let (session, usedEngine) = self.makeSession(engine: engine, language: language)
+                used.insert(usedEngine.title)
+                let text = await Self.transcribe(region.samples, with: session)
+                if !text.isEmpty {
+                    segments.append(MeetingSegment(speaker: speaker, start: region.startSeconds,
+                                                   end: region.endSeconds, text: text))
+                }
+                progress((Double(index * 2) + 0.2 + fraction * 1.8) / steps)
+            }
+            if skipped > 0 { log.info("Left out \(skipped) quiet stretch(es) on the \(speaker.rawValue, privacy: .public) track") }
+        }
+        return (segments, used)
+    }
+
+    /// Reads a track and hands over each long stretch of speech with how far through it is.
+    private static func forEachRegion(in url: URL,
+                                      _ body: (SpeechRegionCutter.Region, Double) async throws -> Void) async throws {
+        let reader = try MeetingTrackReader(url)
+        var cutter = SpeechRegionCutter(config: .final)
+        var finished = false
+        while !finished {
+            try Task.checkCancellation()
+            let regions: [SpeechRegionCutter.Region]
+            if let samples = try reader.next() {
+                regions = cutter.push(samples)
+            } else {
+                regions = cutter.flush()
+                finished = true
+            }
+            for region in regions { try await body(region, reader.fraction) }
+            await Task.yield()
+        }
     }
 
     /// Stops and throws the recording away.
     func discard() {
         guard let id = currentID else { return }
         if isRecording { stop() }
+        finalTask?.cancel()
+        finalTask = nil
         worker?.cancel()
         worker = nil
         queue = []
@@ -646,22 +767,19 @@ final class MeetingController: ObservableObject {
         }
     }
 
-    /// Transcribes the queued stretches one at a time, in the order they ended.
+    /// Transcribes the queued stretches one at a time, in the order they ended, while recording.
+    /// Stretches far quieter than the track's usual speaking level are left out.
     private func ensureWorker() {
-        guard worker == nil else { return }
-        if queue.isEmpty {
-            if case .finishing(let id, _) = phase { finish(id) }
-            return
-        }
+        guard worker == nil, !queue.isEmpty, isRecording else { return }
         worker = Task { [weak self] in
-            while let self, !Task.isCancelled {
+            while let self, !Task.isCancelled, self.isRecording, !self.queue.isEmpty {
                 guard let id = self.currentID else { break }
-                guard !self.queue.isEmpty else { break }
                 let next = self.queue.removeFirst()
-                if case .finishing = self.phase { self.phase = .finishing(id: id, remaining: self.queue.count + 1) }
+                let level = SpeechLevelGate.level(next.region.samples)
+                guard self.gates[next.speaker, default: SpeechLevelGate()].admit(level: level) else { continue }
                 let (session, engine) = self.makeSession(engine: self.engine, language: nil)
                 let text = await Self.transcribe(next.region.samples, with: session)
-                guard !Task.isCancelled, self.currentID == id else { break }
+                guard !Task.isCancelled, self.currentID == id, self.isRecording else { break }
                 self.usedEngines.insert(engine.title)
                 if !text.isEmpty {
                     let segment = MeetingSegment(speaker: next.speaker, start: next.region.startSeconds,
@@ -672,11 +790,7 @@ final class MeetingController: ObservableObject {
                     }
                 }
             }
-            guard let self else { return }
-            self.worker = nil
-            if case .finishing(let id, _) = self.phase {
-                if self.queue.isEmpty { self.finish(id) } else { self.ensureWorker() }
-            }
+            if !Task.isCancelled { self?.worker = nil }
         }
     }
 
@@ -772,59 +886,31 @@ final class MeetingController: ObservableObject {
     func transcribeAgain(_ id: UUID, engine: SpeechEngine, language: String?) {
         guard let meeting = meeting(id), meeting.hasAudio, retranscribing[id] == nil, currentID != id else { return }
         retranscribing[id] = 0
-        let files: [(MeetingSpeaker, URL)] = [
-            meeting.micFile.flatMap { MeetingStore.file($0, of: id) }.map { (.me, $0) },
-            meeting.systemFile.flatMap { MeetingStore.file($0, of: id) }.map { (.them, $0) },
-        ].compactMap { $0 }
+        let files = Self.files(of: meeting)
         retranscribeTasks[id] = Task { [weak self] in
-            var segments: [MeetingSegment] = []
-            var used: Set<String> = []
-            var failure: String?
-            for (index, (speaker, url)) in files.enumerated() {
-                do {
-                    let reader = try MeetingTrackReader(url)
-                    var cutter = SpeechRegionCutter()
-                    var finished = false
-                    while !finished {
-                        try Task.checkCancellation()
-                        let regions: [SpeechRegionCutter.Region]
-                        if let samples = try reader.next() {
-                            regions = cutter.push(samples)
-                        } else {
-                            regions = cutter.flush()
-                            finished = true
-                        }
-                        for region in regions {
-                            guard let self else { return }
-                            try Task.checkCancellation()
-                            let (session, usedEngine) = self.makeSession(engine: engine, language: language)
-                            used.insert(usedEngine.title)
-                            let text = await Self.transcribe(region.samples, with: session)
-                            if !text.isEmpty {
-                                segments.append(MeetingSegment(speaker: speaker, start: region.startSeconds,
-                                                               end: region.endSeconds, text: text))
-                            }
-                        }
-                        self?.retranscribing[id] = (Double(index) + reader.fraction) / Double(files.count)
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    failure = "Couldn't read the recording: \(error.localizedDescription)"
-                }
-            }
             guard let self else { return }
+            var result: (segments: [MeetingSegment], used: Set<String>) = ([], [])
+            var failure: String?
+            do {
+                result = try await self.pass(files, engine: engine, language: language) { [weak self] fraction in
+                    self?.retranscribing[id] = fraction
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                failure = "Couldn't read the recording: \(error.localizedDescription)"
+            }
             self.retranscribing[id] = nil
             self.retranscribeTasks[id] = nil
             guard !Task.isCancelled else { return }
             self.update(id, save: true) { meeting in
-                if segments.isEmpty, let failure {
+                if result.segments.isEmpty, let failure {
                     meeting.note = failure
                     if meeting.segments.isEmpty { meeting.status = .failed }
                     return
                 }
-                meeting.segments = MeetingTranscript.merged(segments)
-                meeting.engineName = used.sorted().joined(separator: " + ")
+                meeting.segments = MeetingTranscript.merged(result.segments)
+                meeting.engineName = result.used.sorted().joined(separator: " + ")
                 meeting.language = engine == .apple ? language : nil
                 meeting.status = .ready
                 if meeting.note?.hasPrefix("Hushtype quit") == true { meeting.note = nil }

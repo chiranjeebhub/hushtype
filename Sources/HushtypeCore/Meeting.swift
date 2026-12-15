@@ -117,6 +117,29 @@ public struct SpeechRegionFinder: Sendable {
     /// this length, so the model never gets too much at once and a word is rarely split.
     static let hardMaxSeconds = 20.0
     static let cutSearchSeconds = 4.0
+
+    /// How long stretches may get. `live` keeps them short so words show up during the meeting;
+    /// `final`, for the pass over the whole recording after Stop, gives the model much more
+    /// context, as Hex's whole-file transcription does.
+    public struct Config: Sendable {
+        var endPauseSeconds: Double
+        var minimumSeconds: Double
+        var pauseSeconds: Double
+        var preferredMaxSeconds: Double
+        var shortPauseSeconds: Double
+        var hardMaxSeconds: Double
+
+        public static let live = Config(endPauseSeconds: SpeechRegionFinder.endPauseSeconds,
+                                        minimumSeconds: SpeechRegionFinder.minimumSeconds,
+                                        pauseSeconds: SpeechRegionFinder.pauseSeconds,
+                                        preferredMaxSeconds: SpeechRegionFinder.preferredMaxSeconds,
+                                        shortPauseSeconds: SpeechRegionFinder.shortPauseSeconds,
+                                        hardMaxSeconds: SpeechRegionFinder.hardMaxSeconds)
+        public static let final = Config(endPauseSeconds: 2.5, minimumSeconds: 12, pauseSeconds: 0.6,
+                                         preferredMaxSeconds: 20, shortPauseSeconds: 0.3, hardMaxSeconds: 28)
+    }
+
+    let config: Config
     /// Stretches with less speech than this are dropped (a cough, a click).
     static let minimumSpeechSeconds = 0.3
     /// Kept before and after the speech, so soft starts and endings aren't clipped.
@@ -136,7 +159,9 @@ public struct SpeechRegionFinder: Sendable {
     /// A running estimate of the background noise level, so a noisy room doesn't count as speech.
     private var noiseFloor: Float = 0.002
 
-    public init() {}
+    public init(config: Config = .live) {
+        self.config = config
+    }
 
     /// Total samples consumed so far.
     public var consumed: Int { position + pending.count }
@@ -210,14 +235,14 @@ public struct SpeechRegionFinder: Sendable {
         let rate = Double(Self.sampleRate)
         let length = Double(frameStart + frame - regionStart) / rate
         let silence = Double(silentFrames * frame) / rate
-        let ends = silence >= Self.endPauseSeconds
-            || (length >= Self.minimumSeconds && silence >= Self.pauseSeconds)
-            || (length >= Self.preferredMaxSeconds && silence >= Self.shortPauseSeconds)
+        let ends = silence >= config.endPauseSeconds
+            || (length >= config.minimumSeconds && silence >= config.pauseSeconds)
+            || (length >= config.preferredMaxSeconds && silence >= config.shortPauseSeconds)
         if ends {
             inSpeech = false
             return close(end: lastSpeechEnd)
         }
-        if length >= Self.hardMaxSeconds {
+        if length >= config.hardMaxSeconds {
             // Cut at the quietest frame in the last few seconds and go straight on from there.
             let window = min(levels.count - 1, Int(Self.cutSearchSeconds * rate) / frame)
             let searchFrom = levels.count - window
@@ -375,12 +400,14 @@ public struct SpeechRegionCutter: Sendable {
         public var endSeconds: Double { Double(start + samples.count) / Double(SpeechRegionFinder.sampleRate) }
     }
 
-    private var finder = SpeechRegionFinder()
+    private var finder: SpeechRegionFinder
     private var retained: [Float] = []
     /// Stream index of `retained[0]`.
     private var base = 0
 
-    public init() {}
+    public init(config: SpeechRegionFinder.Config = .live) {
+        finder = SpeechRegionFinder(config: config)
+    }
 
     public var consumed: Int { finder.consumed }
 
@@ -409,5 +436,64 @@ public struct SpeechRegionCutter: Sendable {
         guard drop > 0 else { return }
         retained.removeFirst(drop)
         base += drop
+    }
+}
+
+// MARK: - Loudness
+
+/// Lets through only stretches of speech that are about as loud as the rest of that track.
+///
+/// The person on a track is the loudest voice on it: you, close to your mic; them, sent by the
+/// call. Someone talking across the room, or your own voice leaking into the call from a mic
+/// beside you, arrives far quieter, so a stretch well below the track's usual speaking level is
+/// left out. The first few stretches always pass, to learn that level.
+public struct SpeechLevelGate: Sendable {
+    /// A stretch this many dB below the track's usual level is left out.
+    public static let marginDB: Float = 18
+    static let learnCount = 3
+
+    private var accepted: [Float] = []
+
+    public init() {}
+
+    /// The speaking level of `samples` in dBFS: the RMS of their louder half, so pauses inside a
+    /// stretch don't pull it down.
+    public static func level(_ samples: [Float]) -> Float {
+        let frame = 480
+        var levels: [Float] = []
+        var index = 0
+        while index + frame <= samples.count {
+            var sum: Float = 0
+            for i in index..<(index + frame) { sum += samples[i] * samples[i] }
+            levels.append(sum / Float(frame))
+            index += frame
+        }
+        guard !levels.isEmpty else { return -120 }
+        let loud = levels.sorted(by: >).prefix(max(1, levels.count / 2))
+        let power = loud.reduce(0, +) / Float(loud.count)
+        return 10 * log10(max(power, 1e-12))
+    }
+
+    /// The usual speaking level so far: the 75th percentile of the stretches let through.
+    public var typicalLevel: Float? {
+        guard accepted.count >= Self.learnCount else { return nil }
+        let sorted = accepted.sorted()
+        return sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.75))]
+    }
+
+    /// For a whole recording at once: the level below which a stretch is left out, from the
+    /// levels of all its stretches. Nil when there are too few to tell.
+    public static func threshold(for levels: [Float]) -> Float? {
+        guard levels.count >= learnCount else { return nil }
+        let sorted = levels.sorted()
+        return sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.75))] - marginDB
+    }
+
+    /// Whether to transcribe a stretch at this level. Stretches let through teach the gate.
+    public mutating func admit(level: Float) -> Bool {
+        if let typical = typicalLevel, level < typical - Self.marginDB { return false }
+        accepted.append(level)
+        if accepted.count > 200 { accepted.removeFirst() }
+        return true
     }
 }

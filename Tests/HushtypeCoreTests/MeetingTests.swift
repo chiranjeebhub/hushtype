@@ -91,6 +91,32 @@ final class SpeechRegionTests: XCTestCase {
     }
 }
 
+final class SpeechLevelGateTests: XCTestCase {
+    func testQuietVoicesAreLeftOut() {
+        var gate = SpeechLevelGate()
+        for level: Float in [-20, -18, -22, -19] { XCTAssertTrue(gate.admit(level: level)) }
+        XCTAssertFalse(gate.admit(level: -45), "someone across the room")
+        XCTAssertTrue(gate.admit(level: -30), "a softer sentence from the same person")
+    }
+
+    func testLevelIgnoresPauses() {
+        let loud = (0..<8_000).map { 0.1 * sin(Float($0) * 0.1) }
+        let withPause = loud + [Float](repeating: 0, count: 8_000)
+        XCTAssertEqual(SpeechLevelGate.level(withPause), SpeechLevelGate.level(loud), accuracy: 1)
+        XCTAssertEqual(SpeechLevelGate.level(loud), -23, accuracy: 1)
+    }
+
+    func testFinalConfigMakesLongerStretches() {
+        let tone = (0..<(16_000 * 3)).map { 0.2 * sin(Float($0) * 0.086) }
+        let gap = [Float](repeating: 0, count: 16_000)
+        let audio = tone + gap + tone + gap + tone + gap + gap + gap
+        var live = SpeechRegionFinder()
+        var final = SpeechRegionFinder(config: .final)
+        XCTAssertEqual((live.consume(audio) + live.flush()).count, 3)
+        XCTAssertEqual((final.consume(audio) + final.flush()).count, 1)
+    }
+}
+
 final class MeetingTranscriptTests: XCTestCase {
     func testEchoFromSpeakersIsDropped() {
         let them = MeetingSegment(speaker: .them, start: 10, end: 14, text: "Can everyone see my screen now?")
