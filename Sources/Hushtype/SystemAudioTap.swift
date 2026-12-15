@@ -106,6 +106,20 @@ final class SystemAudioTap: @unchecked Sendable {
         guard status == noErr else { throw TapError.failed("aggregate device", status) }
         aggregateID = device
 
+        // The tap reports its own format, but the aggregate runs at the output device's rate and
+        // hands over samples at that rate: on a Mac whose speakers run at 96 kHz the tap still says
+        // 48 kHz, and trusting it made the system track twice as long as the meeting.
+        var rateAddress = Self.address(kAudioDevicePropertyNominalSampleRate)
+        var rate = Float64(0)
+        var rateSize = UInt32(MemoryLayout<Float64>.size)
+        if AudioObjectGetPropertyData(device, &rateAddress, 0, nil, &rateSize, &rate) == noErr,
+           rate > 0, rate != stream.mSampleRate {
+            log.info("Tap reports \(stream.mSampleRate, format: .fixed(precision: 0)) Hz; the meeting device runs at \(rate, format: .fixed(precision: 0)) Hz")
+            stream.mSampleRate = rate
+            guard let corrected = AVAudioFormat(streamDescription: &stream) else { throw TapError.failed("format", 0) }
+            self.format = corrected
+        }
+
         var proc: AudioDeviceIOProcID?
         status = AudioDeviceCreateIOProcIDWithBlock(&proc, device, queue) { [weak self] _, input, _, _, _ in
             guard let self, let format = self.format,
@@ -118,7 +132,7 @@ final class SystemAudioTap: @unchecked Sendable {
 
         status = AudioDeviceStart(device, proc)
         guard status == noErr else { throw TapError.failed("start", status) }
-        log.info("System audio tap started: \(format.sampleRate, format: .fixed(precision: 0)) Hz, \(format.channelCount) ch")
+        log.info("System audio tap started: \(self.format?.sampleRate ?? 0, format: .fixed(precision: 0)) Hz, \(format.channelCount) ch")
     }
 
     private func teardown() {
