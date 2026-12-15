@@ -60,7 +60,7 @@ scripts/release.sh 0.2.0
 Without `SPARKLE_PRIVATE_KEY`, `sign_update` uses the key stored in your keychain by
 `generate_keys --account hushtype` (the script passes `--account hushtype`; set `HUSHTYPE_SPARKLE_ACCOUNT` to use
 another account). Upload the
-three files in `dist/` to a GitHub release tagged `v0.2.0`.
+three files in `dist.noindex/` to a GitHub release tagged `v0.2.0`.
 
 ## Development builds
 

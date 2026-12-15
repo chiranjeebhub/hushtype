@@ -64,8 +64,8 @@ with no account (see [`sync-server/`](sync-server)). What each app keeps and sen
 Requires macOS 26+ and Xcode 26 (or the Swift 6.2+ toolchain). The only key you need is an Anthropic API key.
 
 ```sh
-scripts/build-app.sh          # builds dist/Hushtype.app
-open dist/Hushtype.app
+scripts/build-app.sh          # builds dist.noindex/Hushtype.app
+open dist.noindex/Hushtype.app
 ```
 
 You can also open `Package.swift` in Xcode to edit and debug, but permissions such as the microphone need the
@@ -87,7 +87,7 @@ Sources/HushtypeCore/   pipeline logic: on-device speech-to-text, Claude cleanup
 Sources/Hushtype/       the menu bar app: hotkey, recorder, overlay, paste, settings, Keychain
 Tests/                  HushtypeCore tests (swift test)
 Resources/Info.plist    app bundle metadata (LSUIElement, mic usage string)
-scripts/build-app.sh    builds, icons and signs dist/Hushtype.app
+scripts/build-app.sh    builds, icons and signs dist.noindex/Hushtype.app
 scripts/release.sh      signed, notarized release with DMG and Sparkle appcast (RELEASING.md)
 docs/                   website, served by GitHub Pages at hushtype.chiranjeeb.dev
 assets/social-preview.* social preview image (node scripts/render-social-preview.mjs regenerates the PNG)
