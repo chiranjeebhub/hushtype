@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class MeetingPanel {
     private let panel: NSPanel
-    private static let originKey = "meetingPanelOrigin"
+    nonisolated private static let originKey = "meetingPanelOrigin"
 
     init(controller: MeetingController) {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 64),
