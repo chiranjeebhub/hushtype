@@ -292,6 +292,11 @@ final class MeetingMicrophone {
     private let choice: InputDevices.Choice
     private let log = Logger(subsystem: "app.hushtype.Hushtype", category: "meetings")
     private var reopenPending = false
+    /// When the mic last delivered audio. AVAudioEngine can quietly move its input to another
+    /// device (seen when AirPods switch modes mid-meeting) and stop calling the tap without posting
+    /// a configuration change, so a watchdog reopens the mic when it goes quiet.
+    private let lastBuffer = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
+    private var watchdog: Timer?
     var onBuffer: (AVAudioPCMBuffer) -> Void = { _ in }
     /// The name of the mic in use, for the meeting's details.
     private(set) var deviceName: String?
@@ -319,9 +324,20 @@ final class MeetingMicrophone {
         }
         inputListener = listener
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.reopenPending else { return }
+                let quiet = ProcessInfo.processInfo.systemUptime - self.lastBuffer.withLock { $0 }
+                guard quiet > 2 else { return }
+                self.log.error("Meeting mic stopped delivering audio for \(Int(quiet))s; reopening")
+                self.reopen()
+            }
+        }
     }
 
     func stop() {
+        watchdog?.invalidate()
+        watchdog = nil
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         if let inputListener {
@@ -354,7 +370,10 @@ final class MeetingMicrophone {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw HushtypeError.speechUnavailable("No microphone is available.")
         }
+        let lastBuffer = self.lastBuffer
+        lastBuffer.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         input.installTap(onBus: 0, bufferSize: 4_096, format: format) { [weak self] buffer, _ in
+            lastBuffer.withLock { $0 = ProcessInfo.processInfo.systemUptime }
             self?.onBuffer(buffer)
         }
         engine.prepare()
