@@ -6,7 +6,7 @@ import SwiftUI
 
 /// The Settings window's sections, in sidebar order.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case home, dictation, claude, dictionary, snippets, history, general
+    case home, dictation, claude, dictionary, snippets, meetings, history, general
 
     var id: String { rawValue }
 
@@ -17,6 +17,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .claude: return "Polish"
         case .dictionary: return "Dictionary"
         case .snippets: return "Snippets"
+        case .meetings: return "Meetings"
         case .history: return "History"
         case .general: return "General"
         }
@@ -29,6 +30,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .claude: return "Hushtype cleans up what you said before it's typed, on this Mac or with Claude."
         case .dictionary: return "Names and terms Hushtype should always spell your way."
         case .snippets: return "Say a phrase, and Hushtype types your saved text exactly as written."
+        case .meetings: return "Record a call and get a transcript, made on this Mac."
         case .history: return "Your recent dictations, saved only on this Mac."
         case .general: return "Startup, syncing with your devices, and updates."
         }
@@ -41,6 +43,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .claude: return "sparkles"
         case .dictionary: return "character.book.closed"
         case .snippets: return "text.badge.plus"
+        case .meetings: return "person.2.wave.2"
         case .history: return "clock.arrow.circlepath"
         case .general: return "gearshape"
         }
@@ -50,7 +53,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var group: String? {
         switch self {
         case .home, .dictation, .claude: return nil
-        case .dictionary, .snippets, .history: return "Library"
+        case .dictionary, .snippets, .meetings, .history: return "Library"
         case .general: return "App"
         }
     }
@@ -63,6 +66,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .claude: return ["claude", "polish", "level", "api key", "anthropic", "on-device", "apple intelligence", "offline", "context", "app", "style", "privacy"]
         case .dictionary: return ["words", "vocabulary", "names", "spelling", "learn", "corrections"]
         case .snippets: return ["shortcut", "expand", "text", "phrase"]
+        case .meetings: return ["meeting", "call", "zoom", "teams", "meet", "record", "transcript", "system audio", "notes"]
         case .history: return ["recent", "copy", "paste last", "search"]
         case .general: return ["login", "startup", "setup", "updates", "version", "sync", "iphone", "android", "devices", "pair", "qr"]
         }
@@ -102,6 +106,7 @@ final class SettingsWindowController {
     private let controller: DictationController
     private let updater: Updater
     private let deviceSync: DeviceSync
+    private let meetings: MeetingController
     private let runSetup: () -> Void
     private let navigation = SettingsNavigation()
     private var window: NSWindow?
@@ -110,7 +115,8 @@ final class SettingsWindowController {
     private var windowButtons: NSHostingView<WindowButtons>?
 
     init(settings: SettingsStore, controller: DictationController, updater: Updater, deviceSync: DeviceSync,
-         runSetup: @escaping () -> Void) {
+         meetings: MeetingController, runSetup: @escaping () -> Void) {
+        self.meetings = meetings
         self.settings = settings
         self.controller = controller
         self.updater = updater
@@ -122,7 +128,7 @@ final class SettingsWindowController {
     func show(tab: String? = nil) {
         if window == nil {
             let root = SettingsRoot(navigation: navigation, settings: settings, controller: controller,
-                                    updater: updater, deviceSync: deviceSync, runSetup: runSetup)
+                                    updater: updater, deviceSync: deviceSync, meetings: meetings, runSetup: runSetup)
             let host = NSHostingController(rootView: root)
             host.sizingOptions = []
             let window = NSWindow(contentViewController: host)
@@ -236,13 +242,14 @@ private struct SettingsRoot: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var updater: Updater
     let deviceSync: DeviceSync
+    @ObservedObject var meetings: MeetingController
     let runSetup: () -> Void
     @StateObject private var permissions = PermissionMonitor()
 
     var body: some View {
         HStack(spacing: 0) {
             SettingsSidebar(selection: $navigation.pane, settings: settings, controller: controller,
-                            permissions: permissions)
+                            meetings: meetings, permissions: permissions)
                 .frame(width: 228)
                 .frame(maxHeight: .infinity)
                 .background(Color.primary.opacity(0.035))
@@ -273,6 +280,7 @@ private struct SettingsRoot: View {
         case .claude: ClaudePane(settings: settings, controller: controller)
         case .dictionary: DictionaryPane(settings: settings)
         case .snippets: SnippetsPane(settings: settings)
+        case .meetings: MeetingsPane(settings: settings, meetings: meetings)
         case .history: HistoryPane(settings: settings, controller: controller)
         case .general: GeneralPane(settings: settings, updater: updater, deviceSync: deviceSync, runSetup: runSetup)
         }
@@ -283,6 +291,7 @@ private struct SettingsSidebar: View {
     @Binding var selection: SettingsPane
     @ObservedObject var settings: SettingsStore
     @ObservedObject var controller: DictationController
+    @ObservedObject var meetings: MeetingController
     @ObservedObject var permissions: PermissionMonitor
     @State private var search = ""
     @FocusState private var searchFocused: Bool
@@ -393,6 +402,12 @@ private struct SettingsSidebar: View {
         case .dictionary: count(settings.vocabulary.count)
         case .snippets: count(settings.snippets.count)
         case .history: count(controller.history.count)
+        case .meetings where meetings.isRecording:
+            Circle()
+                .fill(Color.red)
+                .frame(width: 7, height: 7)
+                .shadow(color: Color.red.opacity(0.7), radius: 4)
+        case .meetings: count(meetings.meetings.count)
         case .home where !allGranted:
             Circle()
                 .fill(Color.orange)

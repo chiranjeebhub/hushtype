@@ -32,7 +32,9 @@
     <true/>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Hushtype turns your speech into text on this Mac.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>When you record a meeting, Hushtype records what the Mac plays (the other people on the call) to write the transcript on this Mac.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Hushtype listens only while you hold the dictation key, to turn your speech into text.</string>
+    <string>Hushtype listens only while you hold the dictation key or record a meeting, to turn your speech into text.</string>
 </dict>
 </plist>

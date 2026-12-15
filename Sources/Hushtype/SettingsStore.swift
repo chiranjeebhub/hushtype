@@ -106,6 +106,13 @@ final class SettingsStore: ObservableObject {
     @Published var microphone: String { didSet { defaults.set(microphone, forKey: "microphone") } }
     /// How many days History keeps each dictation's recording, for "Transcribe again". 0 keeps none.
     @Published var keepRecordingsDays: Int { didSet { defaults.set(keepRecordingsDays, forKey: "keepRecordingsDays") } }
+    /// How many days meetings keep their audio, for "Transcribe again". 0 deletes it once the
+    /// transcript is written; -1 keeps it until the meeting is deleted.
+    @Published var meetingAudioDays: Int { didSet { defaults.set(meetingAudioDays, forKey: "meetingAudioDays") } }
+    /// The language meetings are in: "dictation" follows the dictation language, or a code such as
+    /// "en", "en-IN" or "hi". Parakeet takes the languages it knows; Apple's engine the rest,
+    /// including English as spoken in India.
+    @Published var meetingLanguage: String { didSet { defaults.set(meetingLanguage, forKey: "meetingLanguage") } }
     /// Paste into the app the dictation started in, even if another one came to the front.
     @Published var pasteIntoStartApp: Bool { didSet { defaults.set(pasteIntoStartApp, forKey: "pasteIntoStartApp") } }
     /// For English, use Parakeet's streaming model, which writes while you talk.
@@ -139,6 +146,8 @@ final class SettingsStore: ObservableObject {
         otherAudio = OtherAudioMode(rawValue: defaults.string(forKey: "otherAudio") ?? "") ?? (lowered ? .lower : .keep)
         microphone = defaults.string(forKey: "microphone") ?? "auto"
         keepRecordingsDays = defaults.integer(forKey: "keepRecordingsDays")
+        meetingLanguage = defaults.string(forKey: "meetingLanguage") ?? "dictation"
+        meetingAudioDays = defaults.object(forKey: "meetingAudioDays") as? Int ?? 30
         pasteIntoStartApp = defaults.object(forKey: "pasteIntoStartApp") as? Bool ?? true
         streamEnglish = defaults.object(forKey: "streamEnglish") as? Bool ?? true
         iCloudSync = defaults.bool(forKey: "iCloudSync")
@@ -196,6 +205,11 @@ final class SettingsStore: ObservableObject {
 
     var transcriptionOptions: TranscriptionOptions {
         TranscriptionOptions(language: language == "auto" ? nil : language, vocabulary: vocabulary)
+    }
+
+    var meetingTranscriptionOptions: TranscriptionOptions {
+        guard meetingLanguage != "dictation" else { return transcriptionOptions }
+        return TranscriptionOptions(language: meetingLanguage, vocabulary: vocabulary)
     }
 
     /// Whether API keys go to iCloud Keychain right now.

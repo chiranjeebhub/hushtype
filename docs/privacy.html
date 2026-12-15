@@ -159,6 +159,7 @@ footer a:hover{color:var(--fg)}
         <h3>Your voice</h3>
         <p>On Mac, iPhone and iPad, Hushtype uses Apple's on-device speech recognition (SpeechAnalyzer). Audio from the microphone is turned into text in memory and then discarded. It is never sent anywhere.</p>
         <p>On Mac, two things keep a recording on disk, so a dictation can be transcribed again: a dictation that couldn't be transcribed keeps its recording for one day, and if you turn on <strong>Keep recordings</strong> in History, each dictation's recording is kept for 1 or 7 days. Recordings stay on the Mac, are deleted automatically when that time is up, and <strong>Clear</strong> in History deletes them all.</p>
+        <p>On Mac, when you choose to record a meeting, Hushtype records your microphone and the sound the Mac is playing (the other people on the call) until you press Stop. The transcript is made on the Mac and kept there until you delete it. The meeting's audio is kept on the Mac for as long as you choose in Settings › Meetings (not at all, 7 days, 30 days or always), and is never uploaded. Recording other people may require their consent where you live; it's up to you to ask for it.</p>
         <p>On Android, Hushtype uses the phone's on-device speech recognizer when <strong>Recognize speech on this phone</strong> is on, which is the default. If you turn that setting off, or your phone has no on-device recognizer for your language, Android's system speech service is used instead, and that service (usually Google's) may process the audio on its own servers under its own privacy policy.</p>
         <h3>Things Hushtype saves</h3>
         <div class="scroll">
@@ -166,6 +167,7 @@ footer a:hover{color:var(--fg)}
           <thead><tr><th>What</th><th>Where</th><th>Details</th></tr></thead>
           <tbody>
             <tr><td>Dictation history</td><td>On the device</td><td>Your recent dictations so you can copy them again: up to 200 on Mac, 100 on iPhone, 300 on Android. You can delete entries or clear the history, and on Mac you can turn history off.</td></tr>
+            <tr><td>Meetings (Mac)</td><td>On the device</td><td>Transcripts until you delete them. Meeting audio for as long as you choose in Settings › Meetings, then deleted automatically.</td></tr>
             <tr><td>Recordings (Mac)</td><td>On the device</td><td>Only for a dictation that couldn't be transcribed (kept one day), or when you turn on Keep recordings (kept 1 or 7 days). Deleted automatically after that.</td></tr>
             <tr><td>Dictionary and snippets</td><td>On the device</td><td>Words and names you add, words Hushtype learns from your corrections, and your text shortcuts.</td></tr>
             <tr><td>Settings</td><td>On the device</td><td>Your preferences, such as the dictation key and style.</td></tr>
@@ -221,6 +223,7 @@ footer a:hover{color:var(--fg)}
           <thead><tr><th>Permission</th><th>Platform</th><th>Why</th></tr></thead>
           <tbody>
             <tr><td>Microphone</td><td>All</td><td>To hear you while you dictate. On iPhone you can keep the microphone ready in the background for a while so the keyboard starts instantly; iOS shows the orange dot while it is, and you can turn this off.</td></tr>
+            <tr><td>System Audio Recording</td><td>Mac</td><td>Only when you record a meeting, to hear the other people on the call from any app. macOS asks the first time you record one.</td></tr>
             <tr><td>Accessibility</td><td>Mac, Android</td><td>To notice the dictation key or bubble, type the text into the app you're using, and read the text around the cursor for context. Password fields are always skipped.</td></tr>
             <tr><td>Full Access</td><td>iPhone, iPad keyboard</td><td>iOS requires Full Access for a keyboard to use the microphone and to share data with the Hushtype app, such as your dictionary and finished dictations. The keyboard doesn't record or send what you type anywhere.</td></tr>
             <tr><td>Camera</td><td>iPhone</td><td>Only to scan a pairing QR code when you set up sync. Nothing is recorded. On Android, the QR scanner is provided by Google Play services, so Hushtype itself never gets camera access.</td></tr>
