@@ -59,6 +59,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.controller.restartHotkey()
             }
         }
+        // `open Hushtype.app --args -HushtypeRecordMeetingSeconds 30` records a meeting for that long
+        // at launch, to try meeting recording from the command line.
+        let testSeconds = UserDefaults.standard.integer(forKey: "HushtypeRecordMeetingSeconds")
+        if testSeconds > 0 {
+            meetings.start()
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(testSeconds))
+                self?.meetings.stop()
+            }
+        }
         // `open Hushtype.app --args -HushtypeOpenSettings Claude` jumps straight to a Settings tab.
         if let tab = UserDefaults.standard.string(forKey: "HushtypeOpenSettings") {
             settingsWindow.show(tab: tab)
