@@ -65,6 +65,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if testSeconds > 0 {
             meetings.start()
             Task { [weak self] in
+                // Count from when recording actually begins: the first run waits on the
+                // System Audio Recording prompt, which can take longer than the test itself.
+                let deadline = Date().addingTimeInterval(600)
+                while let self, !self.meetings.isRecording {
+                    if Date() > deadline { return }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
                 try? await Task.sleep(for: .seconds(testSeconds))
                 self?.meetings.stop()
             }
