@@ -329,7 +329,7 @@ struct MeetingsPane: View {
                 SettingsRow(title: "Meeting language",
                             subtitle: languageSubtitle,
                             symbol: "globe",
-                            info: "Parakeet hears English and 24 other European languages, and works out which one by itself. For English with an Indian accent, or for Hindi, Apple's engine usually does better.") {
+                            info: "Parakeet hears English in any accent, Indian and American included, plus 24 other European languages, and works out which one by itself. It's the most accurate choice for English. Hindi goes to Apple's engine.") {
                     Picker("Meeting language", selection: $settings.meetingLanguage) {
                         Text("Same as dictation").tag("dictation")
                         Text("English").tag("en")

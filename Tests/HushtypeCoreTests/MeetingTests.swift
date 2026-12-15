@@ -100,6 +100,13 @@ final class MeetingTranscriptTests: XCTestCase {
         XCTAssertEqual(merged.map(\.text), [them.text, reply.text])
     }
 
+    func testPunctuationOnlyLinesAreDropped() {
+        let lines = [MeetingSegment(speaker: .me, start: 0, end: 1, text: " ."),
+                     MeetingSegment(speaker: .them, start: 2, end: 3, text: "?"),
+                     MeetingSegment(speaker: .me, start: 4, end: 5, text: "OK.")]
+        XCTAssertEqual(MeetingTranscript.merged(lines).map(\.text), ["OK."])
+    }
+
     func testRealOverlapIsKept() {
         let them = MeetingSegment(speaker: .them, start: 0, end: 4, text: "So the launch is on Friday")
         let me = MeetingSegment(speaker: .me, start: 3, end: 5, text: "Wait, I thought it was Monday")

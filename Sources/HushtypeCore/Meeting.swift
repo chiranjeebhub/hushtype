@@ -257,7 +257,8 @@ public enum MeetingTranscript {
             return !isEcho(segment, of: them)
         }
         return kept
-            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            // Apple's engine sometimes writes just "." or "?" for a cough or room noise.
+            .filter { $0.text.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) }
             .sorted { $0.start == $1.start ? $0.speaker == .them : $0.start < $1.start }
     }
 
