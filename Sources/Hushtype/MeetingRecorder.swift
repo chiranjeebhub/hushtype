@@ -163,10 +163,13 @@ final class MeetingTrack: @unchecked Sendable {
         writeQueue = DispatchQueue(label: "app.hushtype.meeting.\(speaker.rawValue)", qos: .utility)
         if let fileURL {
             let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                // Uncompressed 16-bit, so transcribing again hears exactly what the live pass heard.
+                AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: Self.sampleRate,
                 AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 32_000,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
             ]
             do {
                 file = try AVAudioFile(forWriting: fileURL, settings: settings, commonFormat: .pcmFormatFloat32,
@@ -276,33 +279,77 @@ final class MeetingTrackReader {
 }
 
 /// The microphone, for meetings. Separate from dictation's recorder, which opens and closes the
-/// mic around each dictation; this one stays open for the whole meeting, and follows the system's
-/// input device when it changes.
+/// mic around each dictation; this one stays open for the whole meeting.
+///
+/// It picks the mic the way dictation does: with AirPods or another Bluetooth headset as the
+/// input, the Mac's own microphone is used instead. Recording from the headset would switch it to
+/// its low-quality call mode, which muffles the voice the speech model hears and the call you hear.
+/// When the input device changes mid-meeting, the mic is picked again.
 final class MeetingMicrophone {
     private var engine = AVAudioEngine()
     private var observer: NSObjectProtocol?
+    private var inputListener: AudioObjectPropertyListenerBlock?
+    private let choice: InputDevices.Choice
     private let log = Logger(subsystem: "app.hushtype.Hushtype", category: "meetings")
+    private var reopenPending = false
     var onBuffer: (AVAudioPCMBuffer) -> Void = { _ in }
+    /// The name of the mic in use, for the meeting's details.
+    private(set) var deviceName: String?
+
+    init(choice: InputDevices.Choice) {
+        self.choice = choice
+    }
 
     func start() throws {
         try open()
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil,
                                                           queue: .main) { [weak self] note in
-            guard let self, (note.object as? AVAudioEngine) === self.engine else { return }
-            self.log.info("Mic configuration changed; reopening for the meeting")
-            self.reopen()
+            MainActor.assumeIsolated {
+                guard let self, (note.object as? AVAudioEngine) === self.engine else { return }
+                self.log.info("Mic configuration changed; reopening for the meeting")
+                self.reopen()
+            }
         }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.log.info("Default input changed; picking the meeting mic again")
+            self?.reopen()
+        }
+        inputListener = listener
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
     }
 
     func stop() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+        if let inputListener {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                     mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, inputListener)
+        }
+        inputListener = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
     }
 
     private func open() throws {
         let input = engine.inputNode
+        deviceName = InputDevices.all().first { $0.id == InputDevices.systemDefault() }?.name
+        // A new engine opens the default input when its input node is first used, unless it's
+        // bound to another device before it starts.
+        if let target = InputDevices.resolve(choice), let unit = input.audioUnit {
+            var id = target.id
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                              &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            if status == noErr {
+                deviceName = target.name
+            } else {
+                log.error("Couldn't switch the meeting mic to \(target.name, privacy: .public) (\(status))")
+            }
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw HushtypeError.speechUnavailable("No microphone is available.")
@@ -312,15 +359,20 @@ final class MeetingMicrophone {
         }
         engine.prepare()
         try engine.start()
+        log.info("Meeting mic: \(self.deviceName ?? "system input", privacy: .public), \(format.sampleRate, format: .fixed(precision: 0)) Hz")
     }
 
     private func reopen() {
+        guard observer != nil, !reopenPending else { return }
+        reopenPending = true
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         engine = AVAudioEngine()
         // Give the new device a moment to settle, as dictation's recorder does.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, self.observer != nil else { return }
+            guard let self else { return }
+            self.reopenPending = false
+            guard self.observer != nil else { return }
             do { try self.open() } catch {
                 self.log.error("Reopening the mic failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -452,7 +504,7 @@ final class MeetingController: ObservableObject {
         let system = MeetingTrack(speaker: .them, fileURL: folder.appendingPathComponent(MeetingStore.systemName), startUptime: uptime)
         mic.isMuted = micMuted
 
-        let microphone = MeetingMicrophone()
+        let microphone = MeetingMicrophone(choice: settings.microphoneChoice)
         microphone.onBuffer = { mic.receive($0) }
         do {
             try microphone.start()
@@ -478,6 +530,7 @@ final class MeetingController: ObservableObject {
         queue = []
         usedEngines = []
         engine = settings.speechEngine
+        prepareAppleModel()
         var meeting = Meeting(id: id, title: Meeting.defaultTitle(for: startedAt), startedAt: startedAt,
                               micFile: MeetingStore.micName, systemFile: note == nil ? MeetingStore.systemName : nil,
                               note: note)
@@ -660,7 +713,7 @@ final class MeetingController: ObservableObject {
     /// A session for one stretch of speech: Parakeet when it's chosen, downloaded and knows the
     /// language, Apple's engine otherwise.
     private func makeSession(engine: SpeechEngine, language: String?) -> (any LiveTranscription, SpeechEngine) {
-        let options = settings.transcriptionOptions
+        let options = settings.meetingTranscriptionOptions
         if engine == .parakeet, language == nil, ParakeetModel.supports(language: options.language),
            let manager = ParakeetModel.shared.managerForDictation() {
             let check = ParakeetModel.shared.dictionaryCheck(for: settings.vocabulary)
@@ -668,6 +721,17 @@ final class MeetingController: ObservableObject {
         }
         let chosen = language ?? options.language
         return (AppleSpeechTranscriber(options: TranscriptionOptions(language: chosen, vocabulary: settings.vocabulary)), .apple)
+    }
+
+    /// Apple's engine needs its model for the meeting language; it downloads once per language.
+    private func prepareAppleModel() {
+        let language = settings.meetingTranscriptionOptions.language
+        guard !(engine == .parakeet && ParakeetModel.supports(language: language)) else { return }
+        Task.detached {
+            if await AppleSpeechModel.status(language: language) == .notInstalled {
+                try? await AppleSpeechModel.install(language: language)
+            }
+        }
     }
 
     nonisolated private static func transcribe(_ samples: [Float], with session: any LiveTranscription) async -> String {

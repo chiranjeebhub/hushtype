@@ -277,6 +277,14 @@ struct MeetingsPane: View {
         return groups
     }
 
+    private var languageSubtitle: String {
+        let language = settings.meetingTranscriptionOptions.language
+        if settings.speechEngine == .parakeet && ParakeetModel.supports(language: language) {
+            return "Transcribed by Parakeet."
+        }
+        return "Transcribed by Apple's engine."
+    }
+
     private var list: some View {
         SettingsPage(pane: .meetings) {
             RecordHero(meetings: meetings) { selected = $0 }
@@ -316,14 +324,27 @@ struct MeetingsPane: View {
                 }
             }
 
-            SectionLabel("Keep")
+            SectionLabel("Settings")
             SettingsCard {
+                SettingsRow(title: "Meeting language",
+                            subtitle: languageSubtitle,
+                            symbol: "globe",
+                            info: "Parakeet hears English and 24 other European languages, and works out which one by itself. For English with an Indian accent, or for Hindi, Apple's engine usually does better.") {
+                    Picker("Meeting language", selection: $settings.meetingLanguage) {
+                        Text("Same as dictation").tag("dictation")
+                        Text("English").tag("en")
+                        Text("English (India)").tag("en-IN")
+                        Text("Hindi").tag("hi")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
                 SettingsRow(title: "Keep meeting audio",
                             subtitle: settings.meetingAudioDays == 0
                                 ? "Deleted once the transcript is written. Transcripts stay until you delete them."
                                 : "So you can transcribe a meeting again or listen back. Transcripts stay until you delete them.",
                             symbol: "waveform",
-                            info: "Meeting audio is about 30 MB an hour and stays on this Mac. Nothing is uploaded: the transcript is made on this Mac too.") {
+                            info: "Meeting audio is kept at full quality, about 115 MB an hour for each side, and stays on this Mac. Nothing is uploaded: the transcript is made on this Mac too.") {
                     Picker("Keep meeting audio", selection: $settings.meetingAudioDays) {
                         Text("Don't keep").tag(0)
                         Text("7 days").tag(7)

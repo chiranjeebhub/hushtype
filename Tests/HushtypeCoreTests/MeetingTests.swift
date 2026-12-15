@@ -14,14 +14,31 @@ final class SpeechRegionTests: XCTestCase {
 
     func testSplitsAtPauses() {
         var finder = SpeechRegionFinder()
-        let audio = silence(1) + tone(2) + silence(1) + tone(1.5) + silence(1)
+        let audio = silence(1) + tone(2) + silence(1.5) + tone(1.5) + silence(1.5)
         let regions = finder.consume(audio) + finder.flush()
         XCTAssertEqual(regions.count, 2)
         // The first stretch starts a little before the speech and ends a little after it.
         let first = regions[0]
         XCTAssertEqual(Double(first.lowerBound) / Double(rate), 0.75, accuracy: 0.05)
         XCTAssertEqual(Double(first.upperBound) / Double(rate), 3.3, accuracy: 0.05)
-        XCTAssertEqual(Double(regions[1].lowerBound) / Double(rate), 3.75, accuracy: 0.05)
+        XCTAssertEqual(Double(regions[1].lowerBound) / Double(rate), 4.25, accuracy: 0.05)
+    }
+
+    func testShortPausesStayInOneStretch() {
+        // Words with brief gaps between them belong together until the stretch has some length.
+        var finder = SpeechRegionFinder()
+        let audio = tone(0.8) + silence(0.6) + tone(0.8) + silence(0.6) + tone(0.8) + silence(1.5)
+        let regions = finder.consume(audio) + finder.flush()
+        XCTAssertEqual(regions.count, 1)
+    }
+
+    func testLongSpeechIsCutAtTheQuietestPoint() {
+        var finder = SpeechRegionFinder()
+        // 18 s of talk, a soft dip (not quite a pause), then more talk.
+        let audio = tone(18) + tone(0.15, amplitude: 0.03) + tone(10)
+        let regions = finder.consume(audio) + finder.flush()
+        XCTAssertGreaterThanOrEqual(regions.count, 2)
+        XCTAssertEqual(Double(regions[0].upperBound) / Double(rate), 18.0, accuracy: 0.1)
     }
 
     func testSameResultInSmallPieces() {

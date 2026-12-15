@@ -103,13 +103,20 @@ public struct SpeechRegionFinder: Sendable {
     public static let sampleRate = 16_000
     /// 30 ms frames.
     static let frameLength = 480
-    /// A pause this long ends a stretch.
-    static let pauseSeconds = 0.6
-    /// Past this length, a shorter pause is enough to end a stretch.
-    static let preferredMaxSeconds = 15.0
+    // Like Hex: stretches of several seconds give the model the context it needs to hear words
+    // right, so a short pause only ends a stretch once it has some length.
+    /// A pause this long ends a stretch however short: the person has stopped talking.
+    static let endPauseSeconds = 1.0
+    /// Past `minimumSeconds`, a pause of `pauseSeconds` ends a stretch.
+    static let minimumSeconds = 3.0
+    static let pauseSeconds = 0.5
+    /// Past this length, a short breath is enough.
+    static let preferredMaxSeconds = 8.0
     static let shortPauseSeconds = 0.25
-    /// A stretch is cut here even without a pause, so the model never gets too much at once.
-    static let hardMaxSeconds = 28.0
+    /// Without any pause, a stretch is cut at its quietest moment in the last few seconds before
+    /// this length, so the model never gets too much at once and a word is rarely split.
+    static let hardMaxSeconds = 20.0
+    static let cutSearchSeconds = 4.0
     /// Stretches with less speech than this are dropped (a cough, a click).
     static let minimumSpeechSeconds = 0.3
     /// Kept before and after the speech, so soft starts and endings aren't clipped.
@@ -124,6 +131,8 @@ public struct SpeechRegionFinder: Sendable {
     private var lastSpeechEnd = 0
     private var speechFrames = 0
     private var silentFrames = 0
+    /// Loudness of each frame since the stretch began, to find where to cut a long one.
+    private var levels: [Float] = []
     /// A running estimate of the background noise level, so a noisy room doesn't count as speech.
     private var noiseFloor: Float = 0.002
 
@@ -186,9 +195,11 @@ public struct SpeechRegionFinder: Sendable {
             lastSpeechEnd = frameStart + frame
             speechFrames = 1
             silentFrames = 0
+            levels = [rms]
             return nil
         }
 
+        levels.append(rms)
         if speaking {
             speechFrames += 1
             silentFrames = 0
@@ -196,21 +207,29 @@ public struct SpeechRegionFinder: Sendable {
         } else {
             silentFrames += 1
         }
-        let length = Double(frameStart + frame - regionStart) / Double(Self.sampleRate)
-        let silence = Double(silentFrames * frame) / Double(Self.sampleRate)
-        let ends = silence >= Self.pauseSeconds
+        let rate = Double(Self.sampleRate)
+        let length = Double(frameStart + frame - regionStart) / rate
+        let silence = Double(silentFrames * frame) / rate
+        let ends = silence >= Self.endPauseSeconds
+            || (length >= Self.minimumSeconds && silence >= Self.pauseSeconds)
             || (length >= Self.preferredMaxSeconds && silence >= Self.shortPauseSeconds)
         if ends {
             inSpeech = false
             return close(end: lastSpeechEnd)
         }
         if length >= Self.hardMaxSeconds {
-            // Keep going straight into the next stretch.
-            let region = close(end: frameStart + frame, trail: false)
-            inSpeech = true
-            regionStart = frameStart + frame
-            speechFrames = 0
-            silentFrames = 0
+            // Cut at the quietest frame in the last few seconds and go straight on from there.
+            let window = min(levels.count - 1, Int(Self.cutSearchSeconds * rate) / frame)
+            let searchFrom = levels.count - window
+            var cut = levels.count - 1
+            for index in searchFrom..<levels.count where levels[index] < levels[cut] { cut = index }
+            let cutSample = regionStart + cut * frame
+            let region = close(end: cutSample, trail: false)
+            let rest = Array(levels[cut...])
+            regionStart = cutSample
+            levels = rest
+            speechFrames = rest.filter { $0 > threshold }.count
+            silentFrames = rest.reversed().prefix { $0 <= threshold }.count
             return region
         }
         return nil
