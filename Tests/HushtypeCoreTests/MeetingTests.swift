@@ -167,6 +167,15 @@ final class MeetingTranscriptTests: XCTestCase {
         XCTAssertEqual(MeetingTranscript.merged([air, call]).map(\.speaker), [.them])
     }
 
+    func testFarQuieterSentenceIsLeftOut() {
+        // A short word from someone across the room, much quieter than the call's usual voice.
+        let lines = [MeetingSegment(speaker: .them, start: 8, end: 10, text: "Can you also hear me?", level: 3),
+                     MeetingSegment(speaker: .them, start: 10.5, end: 11, text: "Yep.", level: -16),
+                     MeetingSegment(speaker: .me, start: 12, end: 13, text: "That's fine.", level: -3),
+                     MeetingSegment(speaker: .me, start: 14, end: 15, text: "No level yet.")]
+        XCTAssertEqual(MeetingTranscript.merged(lines).map(\.text), ["Can you also hear me?", "That's fine.", "No level yet."])
+    }
+
     func testPunctuationOnlyLinesAreDropped() {
         let lines = [MeetingSegment(speaker: .me, start: 0, end: 1, text: " ."),
                      MeetingSegment(speaker: .them, start: 2, end: 3, text: "?"),

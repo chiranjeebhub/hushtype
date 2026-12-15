@@ -284,6 +284,9 @@ public enum MeetingTranscript {
     /// the air, and their mic hears you and sends you back over the call. The copy is the quieter
     /// one for its track, so when both lines know their loudness, the quieter goes. Otherwise the
     /// call's line stays: the tap is the clean source of the other person's voice.
+    /// How far below a track's usual speaking level (dB) a single sentence is left out.
+    public static let quietSentenceDB: Float = -12
+
     public static func merged(_ segments: [MeetingSegment]) -> [MeetingSegment] {
         let me = segments.filter { $0.speaker == .me }
         let them = segments.filter { $0.speaker == .them }
@@ -294,6 +297,8 @@ public enum MeetingTranscript {
             }
         }
         return kept
+            // A sentence far quieter than that track's usual speech is someone in the room, not the speaker.
+            .filter { ($0.level ?? 0) > quietSentenceDB }
             // Apple's engine sometimes writes just "." or "?" for a cough or room noise.
             .filter { $0.text.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) }
             .sorted { $0.start == $1.start ? $0.speaker == .them : $0.start < $1.start }
